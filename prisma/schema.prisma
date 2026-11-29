@@ -457,3 +457,22 @@ model HackathonParticipant {
 
   @@map("hackathon_participants")
 }
+
+model HackathonAppSession {
+  id             String   @id @default(uuid())
+  developerId    String   @map("developer_id")
+  deviceId       String   @map("device_id")
+  ipHash         String   @map("ip_hash")
+  userAgent      String?  @map("user_agent")
+  isVerified     Boolean  @default(false) @map("is_verified")
+  isFlaggedBot   Boolean  @default(false) @map("is_flagged_bot")
+  flagReason     String?  @map("flag_reason")
+  heartbeatCount Int      @default(0) @map("heartbeat_count")
+  startedAt      DateTime @default(now()) @map("started_at")
+  lastSeenAt     DateTime @default(now()) @map("last_seen_at")
+
+  @@index([developerId, isVerified])
+  @@index([developerId, deviceId])
+  @@index([developerId, ipHash])
+  @@map("hackathon_app_sessions")
+}

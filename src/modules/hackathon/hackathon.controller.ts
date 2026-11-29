@@ -45,6 +45,29 @@ export class HackathonController {
   }
 
   @Public()
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Post('sdk/session-start')
+  async sdkSessionStart(
+    @Req() req: any,
+    @Headers('x-app-key') headerAppKey?: string,
+    @Body() body?: { appKey?: string; deviceId: string },
+  ) {
+    const appKey = headerAppKey || body?.appKey || '';
+    const forwardedFor = req.headers['x-forwarded-for'];
+    const rawIp = typeof forwardedFor === 'string' ? forwardedFor.split(',')[0]!.trim() : req.ip || '';
+    const userAgent = req.headers['user-agent'] || '';
+
+    return this.hackathonService.startSdkSession(appKey, body?.deviceId || '', rawIp, userAgent);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Post('sdk/heartbeat')
+  async sdkHeartbeat(@Body() body: { sessionId: string }) {
+    return this.hackathonService.recordSdkHeartbeat(body?.sessionId);
+  }
+
+  @Public()
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Get('participants')
   async getParticipants(
@@ -61,6 +84,25 @@ export class HackathonController {
     }
 
     return this.hackathonService.getAdminParticipants(Number(page), Number(limit));
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Get('submissions')
+  async getSubmissions(
+    @Headers('x-team-key') teamKey?: string,
+    @Query('team_key') queryTeamKey?: string,
+    @Query('page') page: string = '1',
+    @Query('limit') limit: string = '20',
+  ) {
+    const expectedKey = this.configService.get<string>('HACKATHON_TEAM_KEY') || 'mavuly_rocks_2026';
+    const providedKey = teamKey || queryTeamKey;
+
+    if (!providedKey || providedKey !== expectedKey) {
+      throw new UnauthorizedException('Invalid team key.');
+    }
+
+    return this.hackathonService.getAdminSubmissions(Number(page), Number(limit));
   }
 
   @Public()
