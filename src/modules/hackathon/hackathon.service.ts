@@ -1,9 +1,10 @@
-import { Injectable, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { S3Client } from '@aws-sdk/client-s3';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { v4 as uuidv4 } from 'uuid';
+import * as crypto from 'crypto';
 import { MailService } from '../mail/mail.service';
 
 const ALLOWED_UPLOADS: Record<string, string> = {
@@ -13,7 +14,13 @@ const ALLOWED_UPLOADS: Record<string, string> = {
     'application/pdf': 'pdf',
     'application/msword': 'doc',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.android.package-archive': 'apk',
+    'application/octet-stream': 'apk',
+    'application/zip': 'zip',
+    'application/x-zip-compressed': 'zip',
 };
+
+const BOT_USER_AGENT_REGEX = /(curl|postman|insomnia|python-requests|aiohttp|httpx|go-http-client|node-fetch|axios|scrapy|bot|spider|crawler)/i;
 
 @Injectable()
 export class HackathonService {
@@ -40,6 +47,182 @@ export class HackathonService {
         });
     }
 
+    private async ensureDeveloperApiKey(userId: string): Promise<string> {
+        const user = await this.prisma.user.findUnique({
+            where: { id: userId },
+            select: { apiKey: true },
+        });
+
+        if (user?.apiKey) return user.apiKey;
+
+        const apiKey = `pk_live_${crypto.randomBytes(16).toString('hex')}`;
+        const apiSecret = `sk_live_${crypto.randomBytes(24).toString('hex')}`;
+
+        await this.prisma.user.update({
+            where: { id: userId },
+            data: { apiKey, apiSecret },
+        });
+
+        return apiKey;
+    }
+
+    private async resolveDeveloperByAppKey(appKey: string) {
+        if (!appKey || !appKey.trim()) {
+            throw new BadRequestException('Missing x-app-key or appKey');
+        }
+        const cleaned = appKey.trim();
+
+        const user = await this.prisma.user.findFirst({
+            where: {
+                OR: [
+                    { apiKey: cleaned },
+                    { referralCode: cleaned.toUpperCase() },
+                    { id: cleaned },
+                ],
+            },
+            select: { id: true, name: true, apiKey: true, referralCode: true },
+        });
+
+        if (!user) {
+            throw new NotFoundException('Invalid appKey. Use your Mavuly SDK Key or Referral Code.');
+        }
+
+        return user;
+    }
+
+    private async getDeveloperTelemetryCounts(developerId: string) {
+        const sessions = await this.prisma.hackathonAppSession.findMany({
+            where: { developerId },
+            select: {
+                deviceId: true,
+                isVerified: true,
+                isFlaggedBot: true,
+            },
+        });
+
+        const verifiedDevices = new Set<string>();
+        let verifiedSessions = 0;
+        let flaggedBotAttempts = 0;
+
+        for (const s of sessions) {
+            if (s.isFlaggedBot) {
+                flaggedBotAttempts++;
+            } else if (s.isVerified) {
+                verifiedDevices.add(s.deviceId);
+                verifiedSessions++;
+            }
+        }
+
+        return {
+            uniqueVerifiedAppUsers: verifiedDevices.size,
+            verifiedSessions,
+            flaggedBotAttempts,
+        };
+    }
+
+    async startSdkSession(
+        appKey: string,
+        deviceId: string,
+        rawIp: string,
+        userAgent: string,
+    ) {
+        if (!deviceId || deviceId.trim().length < 6) {
+            throw new BadRequestException('A valid unique deviceId (min 6 chars) is required.');
+        }
+
+        const developer = await this.resolveDeveloperByAppKey(appKey);
+        const cleanDeviceId = deviceId.trim().slice(0, 128);
+        const ipHash = crypto.createHash('sha256').update(rawIp || 'unknown').digest('hex').slice(0, 32);
+
+        let isFlaggedBot = false;
+        let flagReason: string | null = null;
+
+        if (!userAgent || BOT_USER_AGENT_REGEX.test(userAgent)) {
+            isFlaggedBot = true;
+            flagReason = ' AUTOMATED_SCRIPT_USER_AGENT'.trim();
+        }
+
+        if (!isFlaggedBot) {
+            const existingIpSessions = await this.prisma.hackathonAppSession.findMany({
+                where: {
+                    developerId: developer.id,
+                    ipHash,
+                    isFlaggedBot: false,
+                },
+                select: { deviceId: true },
+            });
+
+            const distinctDevicesOnIp = new Set(existingIpSessions.map(s => s.deviceId));
+            if (!distinctDevicesOnIp.has(cleanDeviceId) && distinctDevicesOnIp.size >= 3) {
+                isFlaggedBot = true;
+                flagReason = 'IP_DEVICE_CAP_EXCEEDED';
+            }
+        }
+
+        if (isFlaggedBot) {
+            await this.prisma.user.update({
+                where: { id: developer.id },
+                data: { tamperAttemptCount: { increment: 1 } },
+            });
+        }
+
+        const session = await this.prisma.hackathonAppSession.create({
+            data: {
+                developerId: developer.id,
+                deviceId: cleanDeviceId,
+                ipHash,
+                userAgent: (userAgent || '').slice(0, 255),
+                isVerified: false,
+                isFlaggedBot,
+                flagReason,
+            },
+        });
+
+        return {
+            sessionId: session.id,
+            status: 'started',
+            heartbeatRequiredAfterSeconds: 60,
+            message: 'Session started. Send heartbeat after 60 seconds of active usage to verify user.',
+        };
+    }
+
+    async recordSdkHeartbeat(sessionId: string) {
+        if (!sessionId) throw new BadRequestException('sessionId is required');
+
+        const session = await this.prisma.hackathonAppSession.findUnique({
+            where: { id: sessionId },
+        });
+
+        if (!session) throw new NotFoundException('Session not found');
+
+        const elapsedSeconds = Math.floor((Date.now() - new Date(session.startedAt).getTime()) / 1000);
+        if (elapsedSeconds < 55) {
+            throw new BadRequestException(
+                `Playtime threshold not reached yet (${elapsedSeconds}s / 60s required).`,
+            );
+        }
+
+        const shouldVerify = !session.isFlaggedBot;
+
+        await this.prisma.hackathonAppSession.update({
+            where: { id: session.id },
+            data: {
+                isVerified: shouldVerify,
+                heartbeatCount: { increment: 1 },
+                lastSeenAt: new Date(),
+            },
+        });
+
+        return {
+            sessionId: session.id,
+            verified: shouldVerify,
+            elapsedSeconds,
+            message: shouldVerify
+                ? 'Active user session verified and counted!'
+                : 'Heartbeat recorded (session flagged by anti-cheat).',
+        };
+    }
+
     async joinHackathon(userId: string) {
         const existing = await this.prisma.hackathonParticipant.findUnique({
             where: { userId },
@@ -53,6 +236,8 @@ export class HackathonService {
         if (new Date() > registrationDeadline) {
             throw new BadRequestException('Hackathon registration closed on November 27, 2026 (11:59 PM WAT).');
         }
+
+        const sdkAppKey = await this.ensureDeveloperApiKey(userId);
 
         const participant = await this.prisma.hackathonParticipant.create({
             data: { userId },
@@ -75,6 +260,7 @@ export class HackathonService {
             success: true,
             message: 'Successfully joined the hackathon',
             whatsappLink,
+            sdkAppKey,
             referralCode: participant.user.referralCode,
             referralLink: participant.user.referralCode
                 ? `https://mavuly.com/register?ref=${participant.user.referralCode}`
@@ -115,7 +301,9 @@ export class HackathonService {
     }
 
     async getMyEntryStatus(userId: string) {
-        const [participant, entry, user] = await Promise.all([
+        const sdkAppKey = await this.ensureDeveloperApiKey(userId);
+
+        const [participant, entry, user, telemetry] = await Promise.all([
             this.prisma.hackathonParticipant.findUnique({ where: { userId } }),
             this.prisma.hackathonEntry.findFirst({ where: { userId } }),
             this.prisma.user.findUnique({
@@ -125,6 +313,7 @@ export class HackathonService {
                     referrals: { select: { isEmailVerified: true } },
                 },
             }),
+            this.getDeveloperTelemetryCounts(userId),
         ]);
 
         const totalReferrals = user?.referrals.length || 0;
@@ -133,10 +322,12 @@ export class HackathonService {
         return {
             joined: !!participant,
             entry,
+            sdkAppKey,
             referralCode: user?.referralCode || null,
             referralLink: user?.referralCode ? `https://mavuly.com/register?ref=${user.referralCode}` : null,
             totalReferrals,
             verifiedReferrals,
+            appTelemetry: telemetry,
         };
     }
 
@@ -153,11 +344,17 @@ export class HackathonService {
                 include: {
                     user: {
                         select: {
+                            id: true,
                             name: true,
                             email: true,
                             phone: true,
+                            apiKey: true,
                             referralCode: true,
                             referrals: { select: { isEmailVerified: true } },
+                            hackathonEntries: {
+                                orderBy: { createdAt: 'desc' },
+                                take: 1,
+                            },
                         },
                     },
                 },
@@ -165,20 +362,103 @@ export class HackathonService {
             this.prisma.hackathonParticipant.count(),
         ]);
 
-        const data = items.map(item => {
-            const referrals = item.user?.referrals || [];
-            const code = item.user?.referralCode ?? null;
-            return {
-                name: item.user?.name ?? null,
-                email: item.user?.email ?? null,
-                phone: item.user?.phone ?? null,
-                joinedAt: item.joinedAt,
-                referralCode: code,
-                referralLink: code ? `https://mavuly.com/register?ref=${code}` : null,
-                totalReferrals: referrals.length,
-                verifiedReferrals: referrals.filter(r => r.isEmailVerified).length,
-            };
-        });
+        const data = await Promise.all(
+            items.map(async item => {
+                const referrals = item.user?.referrals || [];
+                const code = item.user?.referralCode ?? null;
+                const latestEntry = item.user?.hackathonEntries?.[0] || null;
+                const telemetry = item.user?.id
+                    ? await this.getDeveloperTelemetryCounts(item.user.id)
+                    : { uniqueVerifiedAppUsers: 0, verifiedSessions: 0, flaggedBotAttempts: 0 };
+
+                return {
+                    name: item.user?.name ?? null,
+                    email: item.user?.email ?? null,
+                    phone: item.user?.phone ?? null,
+                    joinedAt: item.joinedAt,
+                    sdkAppKey: item.user?.apiKey ?? code,
+                    referralCode: code,
+                    referralLink: code ? `https://mavuly.com/register?ref=${code}` : null,
+                    totalReferrals: referrals.length,
+                    verifiedReferrals: referrals.filter(r => r.isEmailVerified).length,
+                    uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                    verifiedAppSessions: telemetry.verifiedSessions,
+                    flaggedBotAttempts: telemetry.flaggedBotAttempts,
+                    hasSubmitted: !!latestEntry,
+                    submission: latestEntry,
+                };
+            }),
+        );
+
+        return {
+            data,
+            meta: {
+                total,
+                page: safePage,
+                totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+            },
+        };
+    }
+
+    async getAdminSubmissions(page: number = 1, limit: number = 20) {
+        const safePage = Math.max(1, Number(page) || 1);
+        const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+        const skip = (safePage - 1) * safeLimit;
+
+        const [entries, total] = await Promise.all([
+            this.prisma.hackathonEntry.findMany({
+                skip,
+                take: safeLimit,
+                orderBy: { createdAt: 'desc' },
+                include: {
+                    user: {
+                        select: {
+                            id: true,
+                            name: true,
+                            email: true,
+                            phone: true,
+                            apiKey: true,
+                            referralCode: true,
+                            referrals: { select: { isEmailVerified: true } },
+                        },
+                    },
+                },
+            }),
+            this.prisma.hackathonEntry.count(),
+        ]);
+
+        const data = await Promise.all(
+            entries.map(async entry => {
+                const referrals = entry.user?.referrals || [];
+                const telemetry = entry.user?.id
+                    ? await this.getDeveloperTelemetryCounts(entry.user.id)
+                    : { uniqueVerifiedAppUsers: 0, verifiedSessions: 0, flaggedBotAttempts: 0 };
+
+                return {
+                    id: entry.id,
+                    teamName: entry.teamName,
+                    projectName: entry.projectName,
+                    description: entry.description,
+                    videoUrl: entry.videoUrl,
+                    pitchDeckUrl: entry.pitchDeckUrl,
+                    githubUrl: entry.githubUrl,
+                    submittedAt: entry.createdAt,
+                    appTelemetry: telemetry,
+                    developer: {
+                        id: entry.user?.id ?? null,
+                        name: entry.user?.name ?? null,
+                        email: entry.user?.email ?? null,
+                        phone: entry.user?.phone ?? null,
+                        sdkAppKey: entry.user?.apiKey ?? entry.user?.referralCode ?? null,
+                        referralCode: entry.user?.referralCode ?? null,
+                        totalReferrals: referrals.length,
+                        verifiedReferrals: referrals.filter(r => r.isEmailVerified).length,
+                        uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                        flaggedBotAttempts: telemetry.flaggedBotAttempts,
+                    },
+                };
+            }),
+        );
 
         return {
             data,
@@ -198,7 +478,7 @@ export class HackathonService {
 
         const safeExt = ALLOWED_UPLOADS[contentType];
         if (!safeExt) {
-            throw new BadRequestException('Only PDF, DOC, DOCX, MP4, WebM, and MOV formats are allowed.');
+            throw new BadRequestException('Only PDF, DOC, DOCX, MP4, WebM, MOV, APK, and ZIP formats are allowed.');
         }
 
         const bucketName = this.configService.get<string>('MINIO_BUCKET_NAME')!;
