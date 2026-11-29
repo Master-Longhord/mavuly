@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Req, Query, Headers, UnauthorizedException, UseGuards, Redirect } from '@nestjs/common';
+import { Controller, Post, Get, Body, Req, Query, Param, Headers, UnauthorizedException, UseGuards, Redirect } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HackathonService } from './hackathon.service';
 import { Public } from '../../common/decorators/public.decorator';
@@ -42,6 +42,23 @@ export class HackathonController {
   @Get('my-entry')
   async getMyEntry(@Req() req: any) {
     return this.hackathonService.getMyEntryStatus(req.user.id);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Get('launch/:appKey')
+  @Redirect()
+  async launchDeveloperApp(
+    @Req() req: any,
+    @Param('appKey') appKey: string,
+    @Query('target') target?: string,
+  ) {
+    const forwardedFor = req.headers['x-forwarded-for'];
+    const rawIp = typeof forwardedFor === 'string' ? forwardedFor.split(',')[0]!.trim() : req.ip || '';
+    const userAgent = req.headers['user-agent'] || '';
+
+    const url = await this.hackathonService.trackZeroCodeAppLaunch(appKey, rawIp, userAgent, target);
+    return { url, statusCode: 302 };
   }
 
   @Public()

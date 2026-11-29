@@ -20,7 +20,7 @@ const ALLOWED_UPLOADS: Record<string, string> = {
     'application/x-zip-compressed': 'zip',
 };
 
-const BOT_USER_AGENT_REGEX = /(curl|postman|insomnia|python-requests|aiohttp|httpx|go-http-client|node-fetch|axios|scrapy|bot|spider|crawler)/i;
+const BOT_USER_AGENT_REGEX = /(curl|postman|insomnia|python-requests|aiohttp|httpx|go-http-client|node-fetch|axios|scrapy|bot|spider|crawler|headless)/i;
 
 @Injectable()
 export class HackathonService {
@@ -68,7 +68,7 @@ export class HackathonService {
 
     private async resolveDeveloperByAppKey(appKey: string) {
         if (!appKey || !appKey.trim()) {
-            throw new BadRequestException('Missing x-app-key or appKey');
+            throw new BadRequestException('Missing appKey');
         }
         const cleaned = appKey.trim();
 
@@ -80,11 +80,20 @@ export class HackathonService {
                     { id: cleaned },
                 ],
             },
-            select: { id: true, name: true, apiKey: true, referralCode: true },
+            select: {
+                id: true,
+                name: true,
+                apiKey: true,
+                referralCode: true,
+                hackathonEntries: {
+                    orderBy: { createdAt: 'desc' },
+                    take: 1,
+                },
+            },
         });
 
         if (!user) {
-            throw new NotFoundException('Invalid appKey. Use your Mavuly SDK Key or Referral Code.');
+            throw new NotFoundException('Invalid appKey.');
         }
 
         return user;
@@ -120,6 +129,67 @@ export class HackathonService {
         };
     }
 
+    async trackZeroCodeAppLaunch(
+        appKey: string,
+        rawIp: string,
+        userAgent: string,
+        targetRedirect?: string,
+    ): Promise<string> {
+        const developer = await this.resolveDeveloperByAppKey(appKey);
+        const ipHash = crypto.createHash('sha256').update(rawIp || 'unknown').digest('hex').slice(0, 32);
+        const deviceFingerprint = crypto
+            .createHash('sha256')
+            .update(`${rawIp || 'ip'}-${userAgent || 'ua'}`)
+            .digest('hex')
+            .slice(0, 32);
+
+        let isFlaggedBot = false;
+        let flagReason: string | null = null;
+
+        if (!userAgent || BOT_USER_AGENT_REGEX.test(userAgent)) {
+            isFlaggedBot = true;
+            flagReason = 'AUTOMATED_SCRIPT_USER_AGENT';
+        }
+
+        if (!isFlaggedBot) {
+            const existingIpSessions = await this.prisma.hackathonAppSession.findMany({
+                where: {
+                    developerId: developer.id,
+                    ipHash,
+                    isFlaggedBot: false,
+                },
+                select: { deviceId: true },
+            });
+
+            const distinctDevicesOnIp = new Set(existingIpSessions.map(s => s.deviceId));
+            if (!distinctDevicesOnIp.has(deviceFingerprint) && distinctDevicesOnIp.size >= 3) {
+                isFlaggedBot = true;
+                flagReason = 'IP_DEVICE_CAP_EXCEEDED';
+            }
+        }
+
+        await this.prisma.hackathonAppSession.create({
+            data: {
+                developerId: developer.id,
+                deviceId: deviceFingerprint,
+                ipHash,
+                userAgent: (userAgent || '').slice(0, 255),
+                isVerified: !isFlaggedBot,
+                isFlaggedBot,
+                flagReason,
+            },
+        });
+
+        const latestEntry = developer.hackathonEntries?.[0];
+        const fallbackUrl =
+            targetRedirect ||
+            latestEntry?.videoUrl ||
+            latestEntry?.githubUrl ||
+            `https://mavuly.com/register?ref=${developer.referralCode || ''}`;
+
+        return fallbackUrl;
+    }
+
     async startSdkSession(
         appKey: string,
         deviceId: string,
@@ -127,7 +197,7 @@ export class HackathonService {
         userAgent: string,
     ) {
         if (!deviceId || deviceId.trim().length < 6) {
-            throw new BadRequestException('A valid unique deviceId (min 6 chars) is required.');
+            throw new BadRequestException('A valid deviceId is required.');
         }
 
         const developer = await this.resolveDeveloperByAppKey(appKey);
@@ -139,7 +209,7 @@ export class HackathonService {
 
         if (!userAgent || BOT_USER_AGENT_REGEX.test(userAgent)) {
             isFlaggedBot = true;
-            flagReason = ' AUTOMATED_SCRIPT_USER_AGENT'.trim();
+            flagReason = 'AUTOMATED_SCRIPT_USER_AGENT';
         }
 
         if (!isFlaggedBot) {
@@ -180,9 +250,7 @@ export class HackathonService {
 
         return {
             sessionId: session.id,
-            status: 'started',
-            heartbeatRequiredAfterSeconds: 60,
-            message: 'Session started. Send heartbeat after 60 seconds of active usage to verify user.',
+            status: 'ok',
         };
     }
 
@@ -196,13 +264,7 @@ export class HackathonService {
         if (!session) throw new NotFoundException('Session not found');
 
         const elapsedSeconds = Math.floor((Date.now() - new Date(session.startedAt).getTime()) / 1000);
-        if (elapsedSeconds < 55) {
-            throw new BadRequestException(
-                `Playtime threshold not reached yet (${elapsedSeconds}s / 60s required).`,
-            );
-        }
-
-        const shouldVerify = !session.isFlaggedBot;
+        const shouldVerify = session.isVerified || (!session.isFlaggedBot && elapsedSeconds >= 55);
 
         await this.prisma.hackathonAppSession.update({
             where: { id: session.id },
@@ -215,11 +277,7 @@ export class HackathonService {
 
         return {
             sessionId: session.id,
-            verified: shouldVerify,
-            elapsedSeconds,
-            message: shouldVerify
-                ? 'Active user session verified and counted!'
-                : 'Heartbeat recorded (session flagged by anti-cheat).',
+            status: 'ok',
         };
     }
 
@@ -245,6 +303,7 @@ export class HackathonService {
         });
 
         const whatsappLink = `https://api.mavuly.com/api/v1/hackathon/whatsapp`;
+        const code = participant.user.referralCode;
 
         try {
             await this.mailService.sendHackathonWelcomeEmail(
@@ -261,10 +320,9 @@ export class HackathonService {
             message: 'Successfully joined the hackathon',
             whatsappLink,
             sdkAppKey,
-            referralCode: participant.user.referralCode,
-            referralLink: participant.user.referralCode
-                ? `https://mavuly.com/register?ref=${participant.user.referralCode}`
-                : null,
+            appLaunchLink: code ? `https://api.mavuly.com/api/v1/hackathon/launch/${code}` : null,
+            referralCode: code,
+            referralLink: code ? `https://mavuly.com/register?ref=${code}` : null,
         };
     }
 
@@ -318,16 +376,21 @@ export class HackathonService {
 
         const totalReferrals = user?.referrals.length || 0;
         const verifiedReferrals = user?.referrals.filter(r => r.isEmailVerified).length || 0;
+        const code = user?.referralCode || null;
 
         return {
             joined: !!participant,
             entry,
             sdkAppKey,
-            referralCode: user?.referralCode || null,
-            referralLink: user?.referralCode ? `https://mavuly.com/register?ref=${user.referralCode}` : null,
+            appLaunchLink: code ? `https://api.mavuly.com/api/v1/hackathon/launch/${code}` : null,
+            referralCode: code,
+            referralLink: code ? `https://mavuly.com/register?ref=${code}` : null,
             totalReferrals,
             verifiedReferrals,
-            appTelemetry: telemetry,
+            appTelemetry: {
+                uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                verifiedSessions: telemetry.verifiedSessions,
+            },
         };
     }
 
@@ -377,6 +440,7 @@ export class HackathonService {
                     phone: item.user?.phone ?? null,
                     joinedAt: item.joinedAt,
                     sdkAppKey: item.user?.apiKey ?? code,
+                    appLaunchLink: code ? `https://api.mavuly.com/api/v1/hackathon/launch/${code}` : null,
                     referralCode: code,
                     referralLink: code ? `https://mavuly.com/register?ref=${code}` : null,
                     totalReferrals: referrals.length,
