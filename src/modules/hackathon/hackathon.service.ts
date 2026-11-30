@@ -14,6 +14,8 @@ const ALLOWED_UPLOADS: Record<string, string> = {
     'application/pdf': 'pdf',
     'application/msword': 'doc',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.ms-powerpoint': 'ppt',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
     'application/vnd.android.package-archive': 'apk',
     'application/octet-stream': 'apk',
     'application/zip': 'zip',
@@ -125,6 +127,7 @@ export class HackathonService {
         return {
             uniqueVerifiedAppUsers: verifiedDevices.size,
             verifiedSessions,
+            verifiedAppSessions: verifiedSessions,
             flaggedBotAttempts,
         };
     }
@@ -388,9 +391,13 @@ export class HackathonService {
             referralLink: code ? `https://mavuly.com/register?ref=${code}` : null,
             totalReferrals,
             verifiedReferrals,
+            uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+            verifiedSessions: telemetry.verifiedSessions,
+            verifiedAppSessions: telemetry.verifiedAppSessions,
             appTelemetry: {
                 uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
                 verifiedSessions: telemetry.verifiedSessions,
+                verifiedAppSessions: telemetry.verifiedAppSessions,
             },
         };
     }
@@ -433,7 +440,7 @@ export class HackathonService {
                 const latestEntry = item.user?.hackathonEntries?.[0] || null;
                 const telemetry = item.user?.id
                     ? await this.getDeveloperTelemetryCounts(item.user.id)
-                    : { uniqueVerifiedAppUsers: 0, verifiedSessions: 0, flaggedBotAttempts: 0 };
+                    : { uniqueVerifiedAppUsers: 0, verifiedSessions: 0, verifiedAppSessions: 0, flaggedBotAttempts: 0 };
 
                 return {
                     name: item.user?.name ?? null,
@@ -447,8 +454,10 @@ export class HackathonService {
                     totalReferrals: referrals.length,
                     verifiedReferrals: referrals.filter(r => r.isEmailVerified).length,
                     uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
-                    verifiedAppSessions: telemetry.verifiedSessions,
+                    verifiedSessions: telemetry.verifiedSessions,
+                    verifiedAppSessions: telemetry.verifiedAppSessions,
                     flaggedBotAttempts: telemetry.flaggedBotAttempts,
+                    appTelemetry: telemetry,
                     hasSubmitted: !!latestEntry,
                     submission: latestEntry,
                 };
@@ -497,7 +506,7 @@ export class HackathonService {
                 const referrals = entry.user?.referrals || [];
                 const telemetry = entry.user?.id
                     ? await this.getDeveloperTelemetryCounts(entry.user.id)
-                    : { uniqueVerifiedAppUsers: 0, verifiedSessions: 0, flaggedBotAttempts: 0 };
+                    : { uniqueVerifiedAppUsers: 0, verifiedSessions: 0, verifiedAppSessions: 0, flaggedBotAttempts: 0 };
 
                 return {
                     id: entry.id,
@@ -509,6 +518,10 @@ export class HackathonService {
                     apkUrl: entry.apkUrl,
                     githubUrl: entry.githubUrl,
                     submittedAt: entry.createdAt,
+                    uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                    verifiedSessions: telemetry.verifiedSessions,
+                    verifiedAppSessions: telemetry.verifiedAppSessions,
+                    flaggedBotAttempts: telemetry.flaggedBotAttempts,
                     appTelemetry: telemetry,
                     developer: {
                         id: entry.user?.id ?? null,
@@ -520,6 +533,8 @@ export class HackathonService {
                         totalReferrals: referrals.length,
                         verifiedReferrals: referrals.filter(r => r.isEmailVerified).length,
                         uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                        verifiedSessions: telemetry.verifiedSessions,
+                        verifiedAppSessions: telemetry.verifiedAppSessions,
                         flaggedBotAttempts: telemetry.flaggedBotAttempts,
                     },
                 };
@@ -536,15 +551,22 @@ export class HackathonService {
         };
     }
 
-    async generateUploadPolicy(userId: string, contentType: string) {
+    async generateUploadPolicy(userId: string, contentType: string, requestedExtension?: string) {
         const participant = await this.prisma.hackathonParticipant.findUnique({ where: { userId } });
         if (!participant) {
             throw new BadRequestException('You must join the hackathon first.');
         }
 
-        const safeExt = ALLOWED_UPLOADS[contentType];
+        let safeExt = ALLOWED_UPLOADS[contentType];
+        if (contentType === 'application/octet-stream' && requestedExtension) {
+            const cleanReqExt = requestedExtension.replace('.', '').toLowerCase();
+            if (['apk', 'zip', 'mp4', 'webm', 'mov', 'pdf', 'doc', 'docx', 'ppt', 'pptx'].includes(cleanReqExt)) {
+                safeExt = cleanReqExt;
+            }
+        }
+
         if (!safeExt) {
-            throw new BadRequestException('Only PDF, DOC, DOCX, MP4, WebM, MOV, APK, and ZIP formats are allowed.');
+            throw new BadRequestException('Only PDF, DOC, DOCX, PPT, PPTX, MP4, WebM, MOV, APK, and ZIP formats are allowed.');
         }
 
         const bucketName = this.configService.get<string>('MINIO_BUCKET_NAME')!;
@@ -565,8 +587,39 @@ export class HackathonService {
             Expires: 1800,
         });
 
-        const finalVideoUrl = `${endpoint}/${bucketName}/${fileKey}`;
-        return { uploadUrl: url, fields, finalVideoUrl, finalFileUrl: finalVideoUrl };
+        const finalUrl = `${endpoint}/${bucketName}/${fileKey}`;
+        return {
+            uploadUrl: url,
+            fields,
+            finalVideoUrl: finalUrl,
+            finalFileUrl: finalUrl,
+            finalUrl,
+        };
+    }
+
+    private validateEntryUrls(
+        userId: string,
+        data: { videoUrl?: string; pitchDeckUrl?: string; apkUrl?: string; githubUrl?: string },
+    ) {
+        if (data.githubUrl && !data.githubUrl.startsWith('https://github.com/')) {
+            throw new BadRequestException('GitHub URL must be a valid https://github.com/ link.');
+        }
+
+        if (data.videoUrl && !data.videoUrl.includes(`hackathon-demos/${userId}/`)) {
+            throw new BadRequestException('Invalid video URL ownership. You can only submit videos you uploaded.');
+        }
+
+        if (data.pitchDeckUrl) {
+            if (data.pitchDeckUrl.length > 500 || !data.pitchDeckUrl.startsWith('https://')) {
+                throw new BadRequestException('Pitch deck URL must be a valid https:// link (max 500 chars).');
+            }
+        }
+
+        if (data.apkUrl) {
+            if (data.apkUrl.length > 500 || !data.apkUrl.startsWith('https://')) {
+                throw new BadRequestException('APK / App URL must be a valid https:// link (max 500 chars).');
+            }
+        }
     }
 
     async registerEntry(
@@ -588,7 +641,7 @@ export class HackathonService {
         if (!participant) throw new BadRequestException('You must join the hackathon first.');
 
         const existingEntry = await this.prisma.hackathonEntry.findFirst({ where: { userId } });
-        if (existingEntry) throw new ConflictException('You have already submitted a hackathon project.');
+        if (existingEntry) throw new ConflictException('You have already submitted a hackathon project. Use PATCH /hackathon/my-entry to update it.');
 
         const submissionDeadline = new Date('2026-12-06T23:59:59+01:00');
         if (new Date() > submissionDeadline) {
@@ -605,25 +658,11 @@ export class HackathonService {
             throw new BadRequestException('Description must be 20-2000 characters.');
         }
 
-        if (data.githubUrl && !data.githubUrl.startsWith('https://github.com/')) {
-            throw new BadRequestException('GitHub URL must be a valid https://github.com/ link.');
-        }
-
         if (!data.videoUrl && !data.pitchDeckUrl && !data.apkUrl) {
             throw new BadRequestException('Please provide a demo video, pitch deck, or APK.');
         }
 
-        if (data.videoUrl && !data.videoUrl.includes(`hackathon-demos/${userId}/`)) {
-            throw new BadRequestException('Invalid video URL ownership. You can only submit files you uploaded.');
-        }
-
-        if (data.pitchDeckUrl && !data.pitchDeckUrl.includes(`hackathon-demos/${userId}/`)) {
-            throw new BadRequestException('Invalid pitch deck URL ownership. You can only submit files you uploaded.');
-        }
-
-        if (data.apkUrl && !data.apkUrl.includes(`hackathon-demos/${userId}/`) && !data.apkUrl.startsWith('https://')) {
-            throw new BadRequestException('Invalid APK or playable app URL.');
-        }
+        this.validateEntryUrls(userId, data);
 
         const entry = await this.prisma.hackathonEntry.create({
             data: {
@@ -649,5 +688,53 @@ export class HackathonService {
         }
 
         return entry;
+    }
+
+    async updateEntry(
+        userId: string,
+        data: {
+            teamName?: string;
+            projectName?: string;
+            description?: string;
+            videoUrl?: string;
+            pitchDeckUrl?: string;
+            apkUrl?: string;
+            githubUrl?: string;
+        },
+    ) {
+        const existingEntry = await this.prisma.hackathonEntry.findFirst({ where: { userId } });
+        if (!existingEntry) {
+            throw new NotFoundException('No existing submission found. Use POST /hackathon/register first.');
+        }
+
+        const submissionDeadline = new Date('2026-12-06T23:59:59+01:00');
+        if (new Date() > submissionDeadline) {
+            throw new BadRequestException('The hackathon submission deadline has passed (Dec 6, 2026 at 11:59 PM WAT).');
+        }
+
+        if (data.teamName !== undefined && (data.teamName.length < 2 || data.teamName.length > 60)) {
+            throw new BadRequestException('Team name must be 2-60 characters.');
+        }
+        if (data.projectName !== undefined && (data.projectName.length < 2 || data.projectName.length > 80)) {
+            throw new BadRequestException('Project name must be 2-80 characters.');
+        }
+        if (data.description !== undefined && (data.description.length < 20 || data.description.length > 2000)) {
+            throw new BadRequestException('Description must be 20-2000 characters.');
+        }
+
+        this.validateEntryUrls(userId, data);
+
+        return this.prisma.hackathonEntry.update({
+            where: { id: existingEntry.id },
+            data: {
+                teamName: data.teamName ?? existingEntry.teamName,
+                projectName: data.projectName ?? existingEntry.projectName,
+                description: data.description ?? existingEntry.description,
+                videoUrl: data.videoUrl !== undefined ? data.videoUrl : existingEntry.videoUrl,
+                pitchDeckUrl: data.pitchDeckUrl !== undefined ? data.pitchDeckUrl : existingEntry.pitchDeckUrl,
+                apkUrl: data.apkUrl !== undefined ? data.apkUrl : existingEntry.apkUrl,
+                githubUrl: data.githubUrl !== undefined ? data.githubUrl : existingEntry.githubUrl,
+            },
+        });
     }
 }

@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Req, Query, Param, Headers, UnauthorizedException, UseGuards, Redirect } from '@nestjs/common';
+import { Controller, Post, Patch, Get, Body, Req, Query, Param, Headers, UnauthorizedException, UseGuards, Redirect } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HackathonService } from './hackathon.service';
 import { Public } from '../../common/decorators/public.decorator';
@@ -20,7 +20,7 @@ export class HackathonController {
 
   @Post('upload-url')
   async getUploadUrl(@Req() req: any, @Body() body: { contentType: string; extension?: string }) {
-    return this.hackathonService.generateUploadPolicy(req.user.id, body.contentType);
+    return this.hackathonService.generateUploadPolicy(req.user.id, body.contentType, body.extension);
   }
 
   @Post('register')
@@ -40,13 +40,47 @@ export class HackathonController {
     return this.hackathonService.registerEntry(req.user.id, body);
   }
 
+  @Patch('my-entry')
+  async updateMyEntry(
+    @Req() req: any,
+    @Body()
+    body: {
+      teamName?: string;
+      projectName?: string;
+      description?: string;
+      videoUrl?: string;
+      pitchDeckUrl?: string;
+      apkUrl?: string;
+      githubUrl?: string;
+    },
+  ) {
+    return this.hackathonService.updateEntry(req.user.id, body);
+  }
+
+  @Patch('register')
+  async updateRegisterAlias(
+    @Req() req: any,
+    @Body()
+    body: {
+      teamName?: string;
+      projectName?: string;
+      description?: string;
+      videoUrl?: string;
+      pitchDeckUrl?: string;
+      apkUrl?: string;
+      githubUrl?: string;
+    },
+  ) {
+    return this.hackathonService.updateEntry(req.user.id, body);
+  }
+
   @Get('my-entry')
   async getMyEntry(@Req() req: any) {
     return this.hackathonService.getMyEntryStatus(req.user.id);
   }
 
   @Public()
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
   @Get('launch/:appKey')
   @Redirect()
   async launchDeveloperApp(
@@ -63,7 +97,7 @@ export class HackathonController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
   @Post('sdk/session-start')
   async sdkSessionStart(
     @Req() req: any,
@@ -79,7 +113,7 @@ export class HackathonController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
   @Post('sdk/heartbeat')
   async sdkHeartbeat(@Body() body: { sessionId: string }) {
     return this.hackathonService.recordSdkHeartbeat(body?.sessionId);
