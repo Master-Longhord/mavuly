@@ -181,13 +181,14 @@ export class HackathonService {
         });
 
         const latestEntry = developer.hackathonEntries?.[0];
-        const fallbackUrl =
+        const destinationUrl =
             targetRedirect ||
+            latestEntry?.apkUrl ||
             latestEntry?.videoUrl ||
             latestEntry?.githubUrl ||
             `https://mavuly.com/register?ref=${developer.referralCode || ''}`;
 
-        return fallbackUrl;
+        return destinationUrl;
     }
 
     async startSdkSession(
@@ -505,6 +506,7 @@ export class HackathonService {
                     description: entry.description,
                     videoUrl: entry.videoUrl,
                     pitchDeckUrl: entry.pitchDeckUrl,
+                    apkUrl: entry.apkUrl,
                     githubUrl: entry.githubUrl,
                     submittedAt: entry.createdAt,
                     appTelemetry: telemetry,
@@ -575,6 +577,7 @@ export class HackathonService {
             description: string;
             videoUrl?: string;
             pitchDeckUrl?: string;
+            apkUrl?: string;
             githubUrl?: string;
         },
     ) {
@@ -606,8 +609,8 @@ export class HackathonService {
             throw new BadRequestException('GitHub URL must be a valid https://github.com/ link.');
         }
 
-        if (!data.videoUrl && !data.pitchDeckUrl) {
-            throw new BadRequestException('Please provide a pitch deck or demo video.');
+        if (!data.videoUrl && !data.pitchDeckUrl && !data.apkUrl) {
+            throw new BadRequestException('Please provide a demo video, pitch deck, or APK.');
         }
 
         if (data.videoUrl && !data.videoUrl.includes(`hackathon-demos/${userId}/`)) {
@@ -618,6 +621,10 @@ export class HackathonService {
             throw new BadRequestException('Invalid pitch deck URL ownership. You can only submit files you uploaded.');
         }
 
+        if (data.apkUrl && !data.apkUrl.includes(`hackathon-demos/${userId}/`) && !data.apkUrl.startsWith('https://')) {
+            throw new BadRequestException('Invalid APK or playable app URL.');
+        }
+
         const entry = await this.prisma.hackathonEntry.create({
             data: {
                 userId,
@@ -626,6 +633,7 @@ export class HackathonService {
                 description: data.description,
                 videoUrl: data.videoUrl || null,
                 pitchDeckUrl: data.pitchDeckUrl || null,
+                apkUrl: data.apkUrl || null,
                 githubUrl: data.githubUrl,
             },
         });

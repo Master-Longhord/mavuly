@@ -33,6 +33,7 @@ export class HackathonController {
       description: string;
       videoUrl?: string;
       pitchDeckUrl?: string;
+      apkUrl?: string;
       githubUrl?: string;
     },
   ) {
