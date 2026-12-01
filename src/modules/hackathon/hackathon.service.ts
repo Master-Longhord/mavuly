@@ -579,12 +579,12 @@ export class HackathonService {
             Bucket: bucketName,
             Key: fileKey,
             Conditions: [
-                ['content-length-range', 1, 314572800],
+                ['content-length-range', 1, 524288000],
             ],
             Fields: {
                 'Content-Type': contentType,
             },
-            Expires: 1800,
+            Expires: 3600,
         });
 
         const finalUrl = `${endpoint}/${bucketName}/${fileKey}`;
@@ -605,8 +605,10 @@ export class HackathonService {
             throw new BadRequestException('GitHub URL must be a valid https://github.com/ link.');
         }
 
-        if (data.videoUrl && !data.videoUrl.includes(`hackathon-demos/${userId}/`)) {
-            throw new BadRequestException('Invalid video URL ownership. You can only submit videos you uploaded.');
+        if (data.videoUrl) {
+            if (data.videoUrl.length > 500 || !data.videoUrl.startsWith('https://')) {
+                throw new BadRequestException('Demo video URL must be a valid https:// link (max 500 chars).');
+            }
         }
 
         if (data.pitchDeckUrl) {
