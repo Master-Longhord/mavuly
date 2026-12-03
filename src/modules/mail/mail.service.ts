@@ -20,6 +20,25 @@ export class MailService {
         });
     }
 
+    private getHackathonPdfAttachment(downloadFilename: string) {
+        const rootPdf = path.join(process.cwd(), 'mavuly.pdf');
+        const prismaPdf = path.join(process.cwd(), 'prisma', 'mavuly.pdf');
+        const resolvedPath = fs.existsSync(rootPdf) ? rootPdf : fs.existsSync(prismaPdf) ? prismaPdf : null;
+
+        if (!resolvedPath) {
+            console.warn('⚠️ WARNING: mavuly.pdf not found in project root!');
+            return [];
+        }
+
+        return [
+            {
+                filename: downloadFilename,
+                path: resolvedPath,
+                contentType: 'application/pdf',
+            },
+        ];
+    }
+
     async sendPasswordResetEmail(toEmail: string, resetLink: string) {
         const fromEmail = this.configService.get<string>('FROM_EMAIL') || 'support@mavuly.com';
 
@@ -101,10 +120,7 @@ export class MailService {
 
     async sendHackathonWelcomeEmail(email: string, name: string, whatsappLink: string) {
         const fromEmail = this.configService.get<string>('FROM_EMAIL') || 'updates@mavuly.com';
-        const pdfPath = path.join(process.cwd(), 'mavuly.pdf');
-        const attachments = fs.existsSync(pdfPath)
-            ? [{ filename: 'Mavuly-Hackathon-Guide.pdf', path: pdfPath, contentType: 'application/pdf' }]
-            : [];
+        const attachments = this.getHackathonPdfAttachment('Mavuly-Submission-And-Tracking-Guide.pdf');
 
         const mailOptions = {
             from: `"Mavuly Hackathon" <${fromEmail}>`,
@@ -126,7 +142,7 @@ export class MailService {
                     <ul>
                         <li><strong>Registration Deadline:</strong> 27 November 2026</li>
                         <li><strong>Hackathon Commencement:</strong> 30 November 2026</li>
-                        <li><strong>Hackathon Submission Date:</strong> 6 December 2026</li>
+                        <li><strong>Hackathon Submission Date:</strong> 6 December 2026 (11:59 PM WAT)</li>
                     </ul>
                     
                     <p>When your project is ready, submit it here by <strong>6 December 2026</strong>:<br/>
@@ -149,36 +165,40 @@ export class MailService {
         }
     }
 
-    async sendHackathonOnboardingEmail(email: string) {
+    async sendHackathonSubmissionGuideEmail(email: string) {
         const fromEmail = this.configService.get<string>('FROM_EMAIL') || 'updates@mavuly.com';
+        const attachments = this.getHackathonPdfAttachment('Mavuly-Submission-And-Tracking-Guide.pdf');
 
         const mailOptions = {
             from: `"The Mavuly Team" <${fromEmail}>`,
             to: email,
-            subject: "You're invited: Mavuly Hackathon Onboarding, Sunday 7PM",
-            text: `Hi,\n\nRegistration for the Mavuly Hackathon 2026 is now closed. Thank you for signing up.\n\nYour onboarding session holds this Sunday at 7:00 PM (WAT) on Google Meet.\n\nJoin the meeting: https://meet.google.com/yok-ycbd-qys\nAdd it to your calendar: https://calendar.app.google/SykXfWc1tejjLixP7\n\nWe'll walk through the challenge, your timeline, how you'll be judged, and what a winning solution looks like. Come with your questions.\n\nSee you Sunday.\n\nThe Mavuly Team`,
+            subject: 'Mavuly Hackathon 2026: Submission & User Tracking Guide (Deadline: Sunday, 6th Dec)',
+            text: `Hello everyone,\n\nPlease find attached our guide on how to submit your app or game and track your users.\n\nDeadline: Sunday, 6th December, 11:59 PM WAT.\n\nSubmit here: https://mavuly.com/hackathon/submit\n\nTo take part in the User Traction Challenge, choose one tracking method from the guide. If you have already submitted, you can still edit and update your entry.\n\nIf you need help, please reach us on the support channel.\n\nGood luck!\nThe Mavuly Team`,
             html: `
                 <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; margin: 0 auto; color: #1f2937; line-height: 1.6;">
-                    <p>Hi,</p>
-                    <p>Registration for the Mavuly Hackathon 2026 is now closed. Thank you for signing up.</p>
-                    <p>Your onboarding session holds this Sunday at 7:00 PM (WAT) on Google Meet.</p>
-                    <p>
-                        <strong>Join the meeting:</strong> <a href="https://meet.google.com/yok-ycbd-qys">https://meet.google.com/yok-ycbd-qys</a><br/>
-                        <strong>Add it to your calendar:</strong> <a href="https://calendar.app.google/SykXfWc1tejjLixP7">https://calendar.app.google/SykXfWc1tejjLixP7</a>
-                    </p>
-                    <p>We'll walk through the challenge, your timeline, how you'll be judged, and what a winning solution looks like. Come with your questions.</p>
-                    <p>See you Sunday.</p>
-                    <p>The Mavuly Team</p>
+                    <p>Hello everyone,</p>
+                    <p>Please find attached our guide on how to submit your app or game and track your users.</p>
+                    <p><strong>Deadline:</strong> Sunday, 6th December, 11:59 PM WAT.</p>
+                    <p><strong>Submit here:</strong> <a href="https://mavuly.com/hackathon/submit">https://mavuly.com/hackathon/submit</a></p>
+                    <p>To take part in the User Traction Challenge, choose one tracking method from the guide. If you have already submitted, you can still edit and update your entry.</p>
+                    <p>If you need help, please reach us on the support channel.</p>
+                    <p>Good luck!<br/>
+                    <strong>The Mavuly Team</strong></p>
                 </div>
             `,
+            attachments,
         };
 
         try {
             const info = await this.transporter.sendMail(mailOptions);
-            console.log(`✅ BREVO SUCCESS: Hackathon onboarding email sent to ${email} (Message ID: ${info.messageId})`);
+            console.log(`✅ BREVO SUCCESS: Hackathon submission guide email sent to ${email} (Message ID: ${info.messageId})`);
         } catch (error) {
             console.error('❌ BREVO ERROR:', error);
         }
+    }
+
+    async sendHackathonOnboardingEmail(email: string) {
+        return this.sendHackathonSubmissionGuideEmail(email);
     }
 
     async sendHackathonSubmissionEmail(email: string, name: string, projectName: string) {
@@ -196,7 +216,7 @@ export class MailService {
                     <p><strong>Key Hackathon Dates:</strong></p>
                     <ul>
                         <li><strong>Hackathon Commencement:</strong> 30 November 2026</li>
-                        <li><strong>Hackathon Submission Date:</strong> 6 December 2026</li>
+                        <li><strong>Hackathon Submission Date:</strong> 6 December 2026 (11:59 PM WAT)</li>
                     </ul>
                     <p>Keep an eye on the WhatsApp group for updates and next steps.</p>
                     <p>Best regards,<br/>
