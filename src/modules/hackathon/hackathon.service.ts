@@ -23,6 +23,19 @@ const ALLOWED_UPLOADS: Record<string, string> = {
 };
 
 const BOT_USER_AGENT_REGEX = /(curl|postman|insomnia|python-requests|aiohttp|httpx|go-http-client|node-fetch|axios|scrapy|bot|spider|crawler|headless)/i;
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+    'mailinator.com',
+    'tempmail.com',
+    'temp-mail.org',
+    '10minutemail.com',
+    'yopmail.com',
+    'guerrillamail.com',
+    'sharklasers.com',
+    'trashmail.com',
+    'getnada.com',
+    'maildrop.cc',
+]);
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 @Injectable()
 export class HackathonService {
@@ -47,6 +60,16 @@ export class HackathonService {
                 secretAccessKey: this.configService.get<string>('MINIO_SECRET_KEY')!,
             },
         });
+    }
+
+    private isValidRealEmail(rawEmail: string, developerEmail?: string | null): boolean {
+        if (!rawEmail || typeof rawEmail !== 'string') return false;
+        const email = rawEmail.trim().toLowerCase();
+        if (email.length > 254 || !EMAIL_REGEX.test(email)) return false;
+        if (developerEmail && email === developerEmail.trim().toLowerCase()) return false;
+        const domain = email.split('@')[1];
+        if (!domain || DISPOSABLE_EMAIL_DOMAINS.has(domain)) return false;
+        return true;
     }
 
     private async ensureDeveloperApiKey(userId: string): Promise<string> {
@@ -85,6 +108,8 @@ export class HackathonService {
             select: {
                 id: true,
                 name: true,
+                studioName: true,
+                email: true,
                 apiKey: true,
                 referralCode: true,
                 hackathonEntries: {
@@ -101,15 +126,87 @@ export class HackathonService {
         return user;
     }
 
-    private async getDeveloperTelemetryCounts(developerId: string) {
-        const sessions = await this.prisma.hackathonAppSession.findMany({
-            where: { developerId },
-            select: {
-                deviceId: true,
-                isVerified: true,
-                isFlaggedBot: true,
+    private async saveDeveloperLeadAndSendInvite(
+        developer: {
+            id: string;
+            name: string | null;
+            studioName?: string | null;
+            email?: string | null;
+            referralCode: string | null;
+            hackathonEntries?: { projectName: string }[];
+        },
+        rawEmail: string,
+        rawName: string | null,
+        source: string,
+        sendInviteImmediately: boolean = true,
+    ): Promise<boolean> {
+        if (!this.isValidRealEmail(rawEmail, developer.email)) {
+            return false;
+        }
+
+        const cleanEmail = rawEmail.trim().toLowerCase();
+        const cleanName = rawName ? rawName.trim().slice(0, 80) : null;
+
+        const existingLead = await this.prisma.hackathonDeveloperLead.findUnique({
+            where: {
+                unique_developer_lead_email: {
+                    developerId: developer.id,
+                    email: cleanEmail,
+                },
             },
         });
+
+        if (existingLead) {
+            return false;
+        }
+
+        const lead = await this.prisma.hackathonDeveloperLead.create({
+            data: {
+                developerId: developer.id,
+                email: cleanEmail,
+                name: cleanName,
+                source,
+                inviteSent: false,
+            },
+        });
+
+        if (sendInviteImmediately) {
+            const projectName = developer.hackathonEntries?.[0]?.projectName || 'a Mavuly Hackathon Game';
+            const devDisplayName = developer.studioName || developer.name || 'a Mavuly Developer';
+            try {
+                await this.mailService.sendPlayerMavulyInviteEmail(
+                    cleanEmail,
+                    cleanName,
+                    projectName,
+                    devDisplayName,
+                    developer.referralCode,
+                );
+                await this.prisma.hackathonDeveloperLead.update({
+                    where: { id: lead.id },
+                    data: { inviteSent: true, inviteSentAt: new Date() },
+                });
+            } catch (err) {
+                console.error(`Failed to send invite email to lead ${cleanEmail}:`, err);
+            }
+        }
+
+        return true;
+    }
+
+    private async getDeveloperTelemetryCounts(developerId: string) {
+        const [sessions, leadsCount] = await Promise.all([
+            this.prisma.hackathonAppSession.findMany({
+                where: { developerId },
+                select: {
+                    deviceId: true,
+                    isVerified: true,
+                    isFlaggedBot: true,
+                },
+            }),
+            this.prisma.hackathonDeveloperLead.count({
+                where: { developerId },
+            }),
+        ]);
 
         const verifiedDevices = new Set<string>();
         let verifiedSessions = 0;
@@ -124,25 +221,81 @@ export class HackathonService {
             }
         }
 
+        const uniqueVerifiedAppUsers = Math.max(verifiedDevices.size, leadsCount);
+
         return {
-            uniqueVerifiedAppUsers: verifiedDevices.size,
+            uniqueVerifiedAppUsers,
+            verifiedDeviceUsers: verifiedDevices.size,
+            verifiedPlayerEmailsCount: leadsCount,
             verifiedSessions,
             verifiedAppSessions: verifiedSessions,
             flaggedBotAttempts,
         };
     }
 
-    async trackZeroCodeAppLaunch(
+    async renderOrHandleAppLaunch(
         appKey: string,
         rawIp: string,
         userAgent: string,
+        playerEmail?: string,
+        playerName?: string,
         targetRedirect?: string,
-    ): Promise<string> {
+    ): Promise<{ type: 'redirect'; url: string } | { type: 'html'; html: string }> {
         const developer = await this.resolveDeveloperByAppKey(appKey);
+        const latestEntry = developer.hackathonEntries?.[0];
+        const projectName = latestEntry?.projectName || `${developer.studioName || developer.name || 'Developer'}'s App`;
+        const destinationUrl =
+            targetRedirect ||
+            latestEntry?.apkUrl ||
+            latestEntry?.videoUrl ||
+            latestEntry?.githubUrl ||
+            `https://mavuly.com/register?ref=${developer.referralCode || ''}`;
+
+        if (!playerEmail || !this.isValidRealEmail(playerEmail, developer.email)) {
+            const safeTarget = targetRedirect ? encodeURIComponent(targetRedirect) : '';
+            const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Launch ${projectName} — Mavuly Hackathon 2026</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0b0f19; color: #f9fafb; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; box-sizing: border-box; }
+    .card { background: #111827; border: 1px solid #1f2937; border-radius: 16px; max-width: 420px; width: 100%; padding: 28px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); text-align: center; }
+    .badge { display: inline-block; background: rgba(16, 185, 129, 0.15); color: #10b981; font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 999px; margin-bottom: 14px; letter-spacing: 0.5px; }
+    h1 { font-size: 22px; margin: 0 0 8px; color: #ffffff; }
+    p { font-size: 14px; color: #9ca3af; line-height: 1.5; margin: 0 0 20px; }
+    input { width: 100%; padding: 13px 14px; margin-bottom: 12px; border-radius: 10px; border: 1px solid #374151; background: #1f2937; color: #ffffff; font-size: 15px; box-sizing: border-box; outline: none; }
+    input:focus { border-color: #10b981; }
+    button { width: 100%; padding: 14px; border: none; border-radius: 10px; background: #10b981; color: #ffffff; font-size: 16px; font-weight: 700; cursor: pointer; transition: opacity 0.2s; }
+    button:hover { opacity: 0.92; }
+    .bonus { margin-top: 14px; font-size: 12px; color: #6ee7b7; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">MAVULY HACKATHON 2026</div>
+    <h1>${projectName}</h1>
+    <p>Enter your email to launch or download this app and support <strong>${developer.studioName || developer.name || 'the developer'}</strong> in the Mavuly Hackathon!</p>
+    <form method="GET" action="/api/v1/hackathon/launch/${encodeURIComponent(appKey)}">
+      ${safeTarget ? `<input type="hidden" name="target" value="${targetRedirect}" />` : ''}
+      <input type="text" name="name" placeholder="Your Name (optional)" />
+      <input type="email" name="email" placeholder="Enter your email address" required />
+      <button type="submit">Continue to App / Download 🚀</button>
+    </form>
+    <div class="bonus">🎁 We'll also send you +50 Free KudiCoins to play on Mavuly!</div>
+  </div>
+</body>
+</html>`;
+            return { type: 'html', html };
+        }
+
+        await this.saveDeveloperLeadAndSendInvite(developer, playerEmail, playerName || null, 'LAUNCH_LINK', true);
+
         const ipHash = crypto.createHash('sha256').update(rawIp || 'unknown').digest('hex').slice(0, 32);
         const deviceFingerprint = crypto
             .createHash('sha256')
-            .update(`${rawIp || 'ip'}-${userAgent || 'ua'}`)
+            .update(`${playerEmail.trim().toLowerCase()}-${rawIp || 'ip'}`)
             .digest('hex')
             .slice(0, 32);
 
@@ -183,15 +336,181 @@ export class HackathonService {
             },
         });
 
-        const latestEntry = developer.hackathonEntries?.[0];
-        const destinationUrl =
-            targetRedirect ||
-            latestEntry?.apkUrl ||
-            latestEntry?.videoUrl ||
-            latestEntry?.githubUrl ||
-            `https://mavuly.com/register?ref=${developer.referralCode || ''}`;
+        return { type: 'redirect', url: destinationUrl };
+    }
 
-        return destinationUrl;
+    async syncDeveloperUserEmails(
+        appKey: string,
+        payload: { emails?: string[]; users?: { email: string; name?: string }[] },
+    ) {
+        const developer = await this.resolveDeveloperByAppKey(appKey);
+
+        const rawList: { email: string; name?: string }[] = [];
+        if (Array.isArray(payload.emails)) {
+            for (const e of payload.emails) {
+                if (typeof e === 'string') rawList.push({ email: e });
+            }
+        }
+        if (Array.isArray(payload.users)) {
+            for (const u of payload.users) {
+                if (u && typeof u.email === 'string') rawList.push({ email: u.email, name: u.name });
+            }
+        }
+
+        if (rawList.length === 0) {
+            throw new BadRequestException('Please provide an array of emails or users to sync.');
+        }
+
+        let addedCount = 0;
+        let skippedOrDuplicateCount = 0;
+
+        for (const item of rawList.slice(0, 500)) {
+            const added = await this.saveDeveloperLeadAndSendInvite(
+                developer,
+                item.email,
+                item.name || null,
+                'SDK_SYNC',
+                true,
+            );
+            if (added) {
+                addedCount++;
+            } else {
+                skippedOrDuplicateCount++;
+            }
+        }
+
+        const totalVerifiedEmails = await this.prisma.hackathonDeveloperLead.count({
+            where: { developerId: developer.id },
+        });
+
+        return {
+            success: true,
+            message: `Synced ${addedCount} new verified user emails.`,
+            addedCount,
+            skippedOrDuplicateCount,
+            totalVerifiedEmails,
+        };
+    }
+
+    async getAdminDeveloperLeads(page: number = 1, limit: number = 50, developerId?: string) {
+        const safePage = Math.max(1, Number(page) || 1);
+        const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+        const skip = (safePage - 1) * safeLimit;
+        const whereClause = developerId ? { developerId } : {};
+
+        const [leads, total] = await Promise.all([
+            this.prisma.hackathonDeveloperLead.findMany({
+                where: whereClause,
+                skip,
+                take: safeLimit,
+                orderBy: { createdAt: 'desc' },
+                include: {
+                    developer: {
+                        select: {
+                            id: true,
+                            name: true,
+                            studioName: true,
+                            email: true,
+                            referralCode: true,
+                            hackathonEntries: {
+                                select: { projectName: true, teamName: true },
+                                take: 1,
+                            },
+                        },
+                    },
+                },
+            }),
+            this.prisma.hackathonDeveloperLead.count({ where: whereClause }),
+        ]);
+
+        const emails = leads.map(l => l.email);
+        const existingMavulyUsers = emails.length
+            ? await this.prisma.user.findMany({
+                where: { email: { in: emails } },
+                select: { email: true },
+            })
+            : [];
+        const registeredSet = new Set(existingMavulyUsers.map(u => u.email.toLowerCase()));
+
+        const data = leads.map(lead => ({
+            id: lead.id,
+            email: lead.email,
+            name: lead.name,
+            source: lead.source,
+            inviteSent: lead.inviteSent,
+            inviteSentAt: lead.inviteSentAt,
+            joinedMavuly: registeredSet.has(lead.email.toLowerCase()),
+            createdAt: lead.createdAt,
+            developer: {
+                id: lead.developer?.id ?? null,
+                name: lead.developer?.studioName || lead.developer?.name || null,
+                email: lead.developer?.email ?? null,
+                referralCode: lead.developer?.referralCode ?? null,
+                projectName: lead.developer?.hackathonEntries?.[0]?.projectName ?? null,
+            },
+        }));
+
+        return {
+            data,
+            meta: {
+                total,
+                page: safePage,
+                totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+            },
+        };
+    }
+
+    async broadcastInviteToDeveloperLeads(onlyUnsent: boolean = true) {
+        const whereClause = onlyUnsent ? { inviteSent: false } : {};
+        const leads = await this.prisma.hackathonDeveloperLead.findMany({
+            where: whereClause,
+            include: {
+                developer: {
+                    select: {
+                        name: true,
+                        studioName: true,
+                        referralCode: true,
+                        hackathonEntries: {
+                            select: { projectName: true },
+                            take: 1,
+                        },
+                    },
+                },
+            },
+        });
+
+        let emailsSent = 0;
+        let failed = 0;
+
+        for (const lead of leads) {
+            const projectName = lead.developer?.hackathonEntries?.[0]?.projectName || 'a Mavuly Hackathon Game';
+            const devName = lead.developer?.studioName || lead.developer?.name || 'a Mavuly Developer';
+            try {
+                await this.mailService.sendPlayerMavulyInviteEmail(
+                    lead.email,
+                    lead.name,
+                    projectName,
+                    devName,
+                    lead.developer?.referralCode || null,
+                );
+                await this.prisma.hackathonDeveloperLead.update({
+                    where: { id: lead.id },
+                    data: { inviteSent: true, inviteSentAt: new Date() },
+                });
+                emailsSent++;
+            } catch (err) {
+                console.error(`Failed to send invite to lead ${lead.email}:`, err);
+                failed++;
+            }
+        }
+
+        return {
+            success: true,
+            message: 'Player Mavuly invite broadcast completed.',
+            totalProcessed: leads.length,
+            emailsSent,
+            failed,
+        };
     }
 
     async startSdkSession(
@@ -199,12 +518,25 @@ export class HackathonService {
         deviceId: string,
         rawIp: string,
         userAgent: string,
+        playerEmail?: string,
+        playerName?: string,
     ) {
         if (!deviceId || deviceId.trim().length < 6) {
             throw new BadRequestException('A valid deviceId is required.');
         }
 
         const developer = await this.resolveDeveloperByAppKey(appKey);
+
+        if (playerEmail) {
+            await this.saveDeveloperLeadAndSendInvite(
+                developer,
+                playerEmail,
+                playerName || null,
+                'SDK_SESSION',
+                true,
+            );
+        }
+
         const cleanDeviceId = deviceId.trim().slice(0, 128);
         const ipHash = crypto.createHash('sha256').update(rawIp || 'unknown').digest('hex').slice(0, 32);
 
@@ -355,7 +687,7 @@ export class HackathonService {
 
         return {
             success: true,
-            message: 'Hackathon Sunday 7PM onboarding invite broadcast completed.',
+            message: 'Hackathon submission guide broadcast completed.',
             totalParticipants: participants.length,
             emailsSent,
             failed,
@@ -392,10 +724,12 @@ export class HackathonService {
             totalReferrals,
             verifiedReferrals,
             uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+            verifiedPlayerEmailsCount: telemetry.verifiedPlayerEmailsCount,
             verifiedSessions: telemetry.verifiedSessions,
             verifiedAppSessions: telemetry.verifiedAppSessions,
             appTelemetry: {
                 uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                verifiedPlayerEmailsCount: telemetry.verifiedPlayerEmailsCount,
                 verifiedSessions: telemetry.verifiedSessions,
                 verifiedAppSessions: telemetry.verifiedAppSessions,
             },
@@ -440,7 +774,14 @@ export class HackathonService {
                 const latestEntry = item.user?.hackathonEntries?.[0] || null;
                 const telemetry = item.user?.id
                     ? await this.getDeveloperTelemetryCounts(item.user.id)
-                    : { uniqueVerifiedAppUsers: 0, verifiedSessions: 0, verifiedAppSessions: 0, flaggedBotAttempts: 0 };
+                    : {
+                        uniqueVerifiedAppUsers: 0,
+                        verifiedDeviceUsers: 0,
+                        verifiedPlayerEmailsCount: 0,
+                        verifiedSessions: 0,
+                        verifiedAppSessions: 0,
+                        flaggedBotAttempts: 0,
+                    };
 
                 return {
                     name: item.user?.name ?? null,
@@ -454,6 +795,7 @@ export class HackathonService {
                     totalReferrals: referrals.length,
                     verifiedReferrals: referrals.filter(r => r.isEmailVerified).length,
                     uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                    verifiedPlayerEmailsCount: telemetry.verifiedPlayerEmailsCount,
                     verifiedSessions: telemetry.verifiedSessions,
                     verifiedAppSessions: telemetry.verifiedAppSessions,
                     flaggedBotAttempts: telemetry.flaggedBotAttempts,
@@ -506,7 +848,14 @@ export class HackathonService {
                 const referrals = entry.user?.referrals || [];
                 const telemetry = entry.user?.id
                     ? await this.getDeveloperTelemetryCounts(entry.user.id)
-                    : { uniqueVerifiedAppUsers: 0, verifiedSessions: 0, verifiedAppSessions: 0, flaggedBotAttempts: 0 };
+                    : {
+                        uniqueVerifiedAppUsers: 0,
+                        verifiedDeviceUsers: 0,
+                        verifiedPlayerEmailsCount: 0,
+                        verifiedSessions: 0,
+                        verifiedAppSessions: 0,
+                        flaggedBotAttempts: 0,
+                    };
 
                 return {
                     id: entry.id,
@@ -519,6 +868,7 @@ export class HackathonService {
                     githubUrl: entry.githubUrl,
                     submittedAt: entry.createdAt,
                     uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                    verifiedPlayerEmailsCount: telemetry.verifiedPlayerEmailsCount,
                     verifiedSessions: telemetry.verifiedSessions,
                     verifiedAppSessions: telemetry.verifiedAppSessions,
                     flaggedBotAttempts: telemetry.flaggedBotAttempts,
@@ -533,6 +883,7 @@ export class HackathonService {
                         totalReferrals: referrals.length,
                         verifiedReferrals: referrals.filter(r => r.isEmailVerified).length,
                         uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
+                        verifiedPlayerEmailsCount: telemetry.verifiedPlayerEmailsCount,
                         verifiedSessions: telemetry.verifiedSessions,
                         verifiedAppSessions: telemetry.verifiedAppSessions,
                         flaggedBotAttempts: telemetry.flaggedBotAttempts,

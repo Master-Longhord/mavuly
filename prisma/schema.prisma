@@ -175,6 +175,7 @@ model User {
 
   hackathonParticipant HackathonParticipant? @relation("UserHackathonParticipant")
   hackathonEntries     HackathonEntry[]      @relation("UserHackathonEntries")
+  hackathonLeads       HackathonDeveloperLead[] @relation("DeveloperHackathonLeads")
 
   @@map("users")
 }
@@ -476,4 +477,22 @@ model HackathonAppSession {
   @@index([developerId, deviceId])
   @@index([developerId, ipHash])
   @@map("hackathon_app_sessions")
+}
+
+model HackathonDeveloperLead {
+  id           String    @id @default(uuid())
+  developerId  String    @map("developer_id")
+  email        String
+  name         String?
+  source       String    @default("SDK_SYNC")
+  inviteSent   Boolean   @default(false) @map("invite_sent")
+  inviteSentAt DateTime? @map("invite_sent_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  developer    User      @relation("DeveloperHackathonLeads", fields: [developerId], references: [id], onDelete: Cascade)
+
+  @@unique([developerId, email], name: "unique_developer_lead_email")
+  @@index([developerId])
+  @@index([email])
+  @@map("hackathon_developer_leads")
 }
