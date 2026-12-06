@@ -233,4 +233,45 @@ export class MailService {
             console.error('❌ BREVO ERROR:', error);
         }
     }
+
+    async sendPlayerMavulyInviteEmail(
+        playerEmail: string,
+        playerName: string | null,
+        projectName: string,
+        developerName: string,
+        referralCode: string | null,
+    ) {
+        const fromEmail = this.configService.get<string>('FROM_EMAIL') || 'updates@mavuly.com';
+        const signupLink = referralCode
+            ? `https://mavuly.com/register?ref=${referralCode}`
+            : `https://mavuly.com/register`;
+
+        const mailOptions = {
+            from: `"Mavuly Gaming & QA" <${fromEmail}>`,
+            to: playerEmail,
+            subject: `🎁 Claim your +50 Free Mavuly Coins for testing ${projectName}!`,
+            html: `
+                <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; margin: 0 auto; color: #1f2937; line-height: 1.6; border: 1px solid #e5e7eb; border-radius: 10px;">
+                    <h2 style="color: #10b981; margin-top: 0;">Thanks for playing ${projectName}! 🎮</h2>
+                    <p>Hi ${playerName || 'Gamer'},</p>
+                    <p>You recently tested <strong>${projectName}</strong> by <strong>${developerName}</strong> as part of the <strong>Mavuly Hackathon 2026</strong>!</p>
+                    <p>As a thank-you for supporting indie developers, we have reserved <strong>+50 Free KudiCoins</strong> for you on <strong>Mavuly</strong>—where you can play live multiplayer games (Ludo, Whot, Uno, Monopoly, 1v1 Arcade) and earn real USD testing new apps and games.</p>
+                    <div style="text-align: center; margin: 28px 0;">
+                        <a href="${signupLink}" style="background-color: #10b981; color: white; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Claim Your +50 Free Coins on Mavuly</a>
+                    </div>
+                    <p style="font-size: 13px; color: #6b7280;">Or copy and open this link in your browser:<br/>
+                    <a href="${signupLink}">${signupLink}</a></p>
+                    <p>See you in the arena!<br/>
+                    <strong>The Mavuly Team</strong></p>
+                </div>
+            `,
+        };
+
+        try {
+            const info = await this.transporter.sendMail(mailOptions);
+            console.log(`✅ BREVO SUCCESS: Player invite email sent to ${playerEmail} (Message ID: ${info.messageId})`);
+        } catch (error) {
+            console.error('❌ BREVO ERROR:', error);
+        }
+    }
 }

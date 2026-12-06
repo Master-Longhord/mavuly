@@ -1,4 +1,4 @@
-import { Controller, Post, Patch, Get, Body, Req, Query, Param, Headers, UnauthorizedException, UseGuards, Redirect } from '@nestjs/common';
+import { Controller, Post, Patch, Get, Body, Req, Res, Query, Param, Headers, UnauthorizedException, UseGuards, Redirect } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HackathonService } from './hackathon.service';
 import { Public } from '../../common/decorators/public.decorator';
@@ -82,18 +82,33 @@ export class HackathonController {
   @Public()
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   @Get('launch/:appKey')
-  @Redirect()
   async launchDeveloperApp(
     @Req() req: any,
+    @Res() res: any,
     @Param('appKey') appKey: string,
+    @Query('email') email?: string,
+    @Query('name') name?: string,
     @Query('target') target?: string,
   ) {
     const forwardedFor = req.headers['x-forwarded-for'];
     const rawIp = typeof forwardedFor === 'string' ? forwardedFor.split(',')[0]!.trim() : req.ip || '';
     const userAgent = req.headers['user-agent'] || '';
 
-    const url = await this.hackathonService.trackZeroCodeAppLaunch(appKey, rawIp, userAgent, target);
-    return { url, statusCode: 302 };
+    const result = await this.hackathonService.renderOrHandleAppLaunch(
+      appKey,
+      rawIp,
+      userAgent,
+      email,
+      name,
+      target,
+    );
+
+    if (result.type === 'html') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(200).send(result.html);
+    }
+
+    return res.redirect(302, result.url);
   }
 
   @Public()
@@ -102,14 +117,21 @@ export class HackathonController {
   async sdkSessionStart(
     @Req() req: any,
     @Headers('x-app-key') headerAppKey?: string,
-    @Body() body?: { appKey?: string; deviceId: string },
+    @Body() body?: { appKey?: string; deviceId: string; email?: string; name?: string },
   ) {
     const appKey = headerAppKey || body?.appKey || '';
     const forwardedFor = req.headers['x-forwarded-for'];
     const rawIp = typeof forwardedFor === 'string' ? forwardedFor.split(',')[0]!.trim() : req.ip || '';
     const userAgent = req.headers['user-agent'] || '';
 
-    return this.hackathonService.startSdkSession(appKey, body?.deviceId || '', rawIp, userAgent);
+    return this.hackathonService.startSdkSession(
+      appKey,
+      body?.deviceId || '',
+      rawIp,
+      userAgent,
+      body?.email,
+      body?.name,
+    );
   }
 
   @Public()
@@ -117,6 +139,58 @@ export class HackathonController {
   @Post('sdk/heartbeat')
   async sdkHeartbeat(@Body() body: { sessionId: string }) {
     return this.hackathonService.recordSdkHeartbeat(body?.sessionId);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Post('sdk/sync-users')
+  async sdkSyncUsers(
+    @Headers('x-app-key') headerAppKey?: string,
+    @Body() body?: { appKey?: string; emails?: string[]; users?: { email: string; name?: string }[] },
+  ) {
+    const appKey = headerAppKey || body?.appKey || '';
+    return this.hackathonService.syncDeveloperUserEmails(appKey, {
+      emails: body?.emails,
+      users: body?.users,
+    });
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Get('leads')
+  async getDeveloperLeads(
+    @Headers('x-team-key') teamKey?: string,
+    @Query('team_key') queryTeamKey?: string,
+    @Query('page') page: string = '1',
+    @Query('limit') limit: string = '50',
+    @Query('developerId') developerId?: string,
+  ) {
+    const expectedKey = this.configService.get<string>('HACKATHON_TEAM_KEY') || 'mavuly_rocks_2026';
+    const providedKey = teamKey || queryTeamKey;
+
+    if (!providedKey || providedKey !== expectedKey) {
+      throw new UnauthorizedException('Invalid team key.');
+    }
+
+    return this.hackathonService.getAdminDeveloperLeads(Number(page), Number(limit), developerId);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @Post('leads/broadcast-invite')
+  async broadcastLeadsInvite(
+    @Headers('x-team-key') teamKey?: string,
+    @Query('team_key') queryTeamKey?: string,
+    @Body() body?: { onlyUnsent?: boolean },
+  ) {
+    const expectedKey = this.configService.get<string>('HACKATHON_TEAM_KEY') || 'mavuly_rocks_2026';
+    const providedKey = teamKey || queryTeamKey;
+
+    if (!providedKey || providedKey !== expectedKey) {
+      throw new UnauthorizedException('Invalid team key.');
+    }
+
+    return this.hackathonService.broadcastInviteToDeveloperLeads(body?.onlyUnsent ?? true);
   }
 
   @Public()
