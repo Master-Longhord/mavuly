@@ -246,23 +246,51 @@ export class MailService {
             ? `https://mavuly.com/register?ref=${referralCode}`
             : `https://mavuly.com/register`;
 
+        const greetingName = playerName || 'there';
+
         const mailOptions = {
-            from: `"Mavuly Gaming & QA" <${fromEmail}>`,
+            from: `"Mavuly" <${fromEmail}>`,
             to: playerEmail,
-            subject: `🎁 Claim your +50 Free Mavuly Coins for testing ${projectName}!`,
+            subject: "You're Invited to Mavuly: Play Games, Test Apps & Earn Real Rewards (+50 Free KudiCoins)",
+            text: `Hi ${greetingName},\n\nThank you for trying out ${projectName} by ${developerName} during the Mavuly Hackathon 2026.\n\nAs a thank-you for supporting an independent developer, we have reserved +50 Free KudiCoins for you on Mavuly so you can jump straight into your first match at no cost.\n\nWhat You Get When You Join Mavuly:\n- Live Multiplayer & 1v1 Arcade: Compete in Ludo, Whot, Uno, Monopoly, Word Clash, Math Duel, Trivia Rush, Tile Match, and Snooker against real players or solo.\n- Earn USD Testing New Apps: Try upcoming apps and games from African and global developers, share honest feedback, and earn real USD directly in your wallet.\n- Fast Bank Withdrawals: Convert your KudiCoins to USD (1,000 KudiCoins = $1.00) and withdraw straight to any Nigerian bank account via Flutterwave with simple bank-account verification.\n- Free Daily Rewards: Play without depositing - claim +20 Daily Login Coins, complete Daily Quests, and access free coin refills whenever your balance runs low.\n\nJoin Mavuly & Claim +50 Free Coins: ${signupLink}\n\nWe look forward to seeing you on Mavuly.\n\nBest regards,\nThe Mavuly Team\nhttps://mavuly.com`,
             html: `
-                <div style="font-family: Arial, sans-serif; padding: 20px; max-width: 600px; margin: 0 auto; color: #1f2937; line-height: 1.6; border: 1px solid #e5e7eb; border-radius: 10px;">
-                    <h2 style="color: #10b981; margin-top: 0;">Thanks for playing ${projectName}! 🎮</h2>
-                    <p>Hi ${playerName || 'Gamer'},</p>
-                    <p>You recently tested <strong>${projectName}</strong> by <strong>${developerName}</strong> as part of the <strong>Mavuly Hackathon 2026</strong>!</p>
-                    <p>As a thank-you for supporting indie developers, we have reserved <strong>+50 Free KudiCoins</strong> for you on <strong>Mavuly</strong>—where you can play live multiplayer games (Ludo, Whot, Uno, Monopoly, 1v1 Arcade) and earn real USD testing new apps and games.</p>
-                    <div style="text-align: center; margin: 28px 0;">
-                        <a href="${signupLink}" style="background-color: #10b981; color: white; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Claim Your +50 Free Coins on Mavuly</a>
+                <div style="font-family: Arial, sans-serif; padding: 24px; max-width: 600px; margin: 0 auto; color: #1f2937; line-height: 1.6; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
+                    <div style="text-align: center; margin-bottom: 20px;">
+                        <span style="display: inline-block; background-color: #ecfdf5; color: #059669; font-size: 12px; font-weight: bold; padding: 6px 14px; border-radius: 999px; letter-spacing: 0.5px;">MAVULY GAMING &amp; QA MARKETPLACE</span>
                     </div>
-                    <p style="font-size: 13px; color: #6b7280;">Or copy and open this link in your browser:<br/>
-                    <a href="${signupLink}">${signupLink}</a></p>
-                    <p>See you in the arena!<br/>
-                    <strong>The Mavuly Team</strong></p>
+
+                    <h2 style="color: #111827; margin-top: 0; text-align: center;">Play Games. Test New Apps. Get Paid.</h2>
+
+                    <p>Hi ${greetingName},</p>
+                    <p>Thank you for trying out <strong>${projectName}</strong> by <strong>${developerName}</strong> during the <strong>Mavuly Hackathon 2026</strong>.</p>
+                    <p>As a thank-you for supporting an independent developer, we have reserved <strong>+50 Free KudiCoins</strong> for you on <strong>Mavuly</strong> so you can jump straight into your first match at no cost.</p>
+
+                    <div style="background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; padding: 18px; margin: 22px 0;">
+                        <h3 style="margin-top: 0; color: #111827; font-size: 16px;">What You Get When You Join Mavuly:</h3>
+                        <ul style="padding-left: 18px; margin-bottom: 0;">
+                            <li style="margin-bottom: 10px;"><strong>Live Multiplayer &amp; 1v1 Arcade:</strong> Compete in Ludo, Whot, Uno, Monopoly, Word Clash, Math Duel, Trivia Rush, Tile Match, and Snooker against real players or solo.</li>
+                            <li style="margin-bottom: 10px;"><strong>Earn USD Testing New Apps:</strong> Try upcoming apps and games from African and global developers, share honest feedback, and earn real USD directly in your wallet.</li>
+                            <li style="margin-bottom: 10px;"><strong>Fast Bank Withdrawals:</strong> Convert your KudiCoins to USD (<strong>1,000 KudiCoins = $1.00</strong>) and withdraw straight to any Nigerian bank account via Flutterwave with simple bank-account verification.</li>
+                            <li style="margin-bottom: 0;"><strong>Free Daily Rewards:</strong> Play without depositing—claim <strong>+20 Daily Login Coins</strong>, complete Daily Quests, and access free coin refills whenever your balance runs low.</li>
+                        </ul>
+                    </div>
+
+                    <div style="text-align: center; margin: 28px 0;">
+                        <a href="${signupLink}" style="background-color: #10b981; color: #ffffff; padding: 15px 30px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 16px; display: inline-block;">Join Mavuly &amp; Claim +50 Free Coins</a>
+                    </div>
+
+                    <p style="font-size: 13px; color: #6b7280; text-align: center;">
+                        Or open this invite link in your browser:<br/>
+                        <a href="${signupLink}" style="color: #059669;">${signupLink}</a>
+                    </p>
+
+                    <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
+
+                    <p style="font-size: 13px; color: #6b7280; margin-bottom: 0;">
+                        We look forward to seeing you on Mavuly.<br/><br/>
+                        Best regards,<br/>
+                        <strong>The Mavuly Team</strong> &bull; <a href="https://mavuly.com" style="color: #059669;">https://mavuly.com</a>
+                    </p>
                 </div>
             `,
         };
