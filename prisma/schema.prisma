@@ -378,18 +378,22 @@ model Notification {
 }
 
 model DeveloperApp {
-  id               String   @id @default(uuid())
-  developerId      String   @map("developer_id")
-  name             String
-  type             String   @default("App")
-  version          String?
-  description      String?  @db.Text
-  moderationStatus String   @default("PENDING") @map("moderation_status") // PENDING, APPROVED, REJECTED
-  moderationNotes  String?  @db.Text @map("moderation_notes")
-  createdAt        DateTime @default(now()) @map("created_at")
-  updatedAt        DateTime @updatedAt @map("updated_at")
-
-  developer        User     @relation("DeveloperApps", fields: [developerId], references: [id], onDelete: Cascade)
+  id                  String            @id @default(uuid())
+  developerId         String            @map("developer_id")
+  name                String
+  type                String            @default("App")
+  version             String?
+  description         String?           @db.Text
+  moderationStatus    String            @default("PENDING") @map("moderation_status")
+  moderationNotes     String?           @db.Text @map("moderation_notes")
+  revenueSharePercent Decimal           @default(0.70) @db.Decimal(4, 2) @map("revenue_share_percent")
+  grossRevenueUsd     Decimal           @default(0.00) @db.Decimal(12, 2) @map("gross_revenue_usd")
+  platformFeeUsd      Decimal           @default(0.00) @db.Decimal(12, 2) @map("platform_fee_usd")
+  developerNetUsd     Decimal           @default(0.00) @db.Decimal(12, 2) @map("developer_net_usd")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+  developer           User              @relation("DeveloperApps", fields: [developerId], references: [id], onDelete: Cascade)
+  revenueEvents       AppRevenueEvent[]
 
   @@map("developer_apps")
 }
@@ -495,4 +499,30 @@ model HackathonDeveloperLead {
   @@index([developerId])
   @@index([email])
   @@map("hackathon_developer_leads")
+}
+
+model AppRevenueEvent {
+  id                String            @id @default(uuid())
+  appId             String            @map("app_id")
+  developerId       String            @map("developer_id")
+  source            String            @default("IN_APP_PURCHASE")
+  reference         String            @unique
+  currency          String            @default("USD")
+  originalAmount    Decimal           @db.Decimal(12, 2) @map("original_amount")
+  grossAmountUsd    Decimal           @db.Decimal(12, 2) @map("gross_amount_usd")
+  platformFeeUsd    Decimal           @db.Decimal(12, 2) @map("platform_fee_usd")
+  developerShareUsd Decimal           @db.Decimal(12, 2) @map("developer_share_usd")
+  status            TransactionStatus @default(PENDING)
+  playerEmail       String?           @map("player_email")
+  itemId            String?           @map("item_id")
+  description       String?
+  postbackDelivered Boolean           @default(false) @map("postback_delivered")
+  metadata          Json?
+  createdAt         DateTime          @default(now()) @map("created_at")
+
+  app               DeveloperApp      @relation(fields: [appId], references: [id], onDelete: Cascade)
+
+  @@index([developerId])
+  @@index([appId])
+  @@map("app_revenue_events")
 }

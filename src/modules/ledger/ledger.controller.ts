@@ -4,7 +4,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { WithdrawDto } from './dto/withdraw.dto';
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
-import { AccountType } from '@prisma/client';
+import { AccountType, Role } from '@prisma/client';
 
 @Controller('ledger')
 export class LedgerController {
@@ -30,6 +30,52 @@ export class LedgerController {
         @Body() payload: any
     ) {
         return this.ledgerService.handleFlutterwaveWebhook(signature, payload);
+    }
+
+    @Public()
+    @Post('app-checkout')
+    initializeAppPaymentCheckout(
+        @Headers('x-api-key') apiKey: string,
+        @Body()
+        dto: {
+            appId: string;
+            amount: number;
+            currency?: 'USD' | 'NGN';
+            playerEmail: string;
+            playerName?: string;
+            itemId?: string;
+            description?: string;
+            redirectUrl?: string;
+        },
+    ) {
+        return this.ledgerService.initializeAppPaymentCheckout(apiKey, dto);
+    }
+
+    @Roles(AccountType.DEVELOPER)
+    @Get('developer/revenue')
+    getDeveloperRevenueDashboard(@CurrentUser('id') developerId: string) {
+        return this.ledgerService.getDeveloperRevenueDashboard(developerId);
+    }
+
+    @Roles(Role.ADMIN)
+    @Post('admin/record-app-revenue')
+    recordAppRevenue(
+        @Body()
+        dto: {
+            appId: string;
+            grossAmountUsd: number;
+            source: 'AD_REVENUE' | 'PLAY_STORE' | 'APP_STORE' | 'IN_APP_PURCHASE';
+            description?: string;
+            reference?: string;
+        },
+    ) {
+        return this.ledgerService.settleAppRevenueEvent(
+            dto.appId,
+            dto.grossAmountUsd,
+            dto.source,
+            dto.description,
+            dto.reference,
+        );
     }
 
     @Roles(AccountType.DEVELOPER)
