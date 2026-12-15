@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post } from '@nestjs/common';
 import { LedgerService } from './ledger.service';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { WithdrawDto } from './dto/withdraw.dto';
@@ -30,6 +30,15 @@ export class LedgerController {
         @Body() payload: any
     ) {
         return this.ledgerService.handleFlutterwaveWebhook(signature, payload);
+    }
+
+    @Public()
+    @Get('sdk/config/:appId')
+    getAppSdkConfig(
+        @Headers('x-api-key') apiKey: string,
+        @Param('appId') appId: string,
+    ) {
+        return this.ledgerService.getAppSdkConfig(apiKey, appId);
     }
 
     @Public()

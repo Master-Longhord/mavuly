@@ -48,6 +48,45 @@ export class LedgerService {
         };
     }
 
+    async getAppSdkConfig(apiKey: string, appId: string) {
+        if (!apiKey) throw new UnauthorizedException('Missing x-api-key header');
+
+        const developer = await this.prisma.user.findUnique({ where: { apiKey } });
+        if (!developer) throw new UnauthorizedException('Invalid Mavuly API key');
+
+        const app = await this.prisma.developerApp.findFirst({
+            where: { id: appId, developerId: developer.id },
+        });
+        if (!app) throw new NotFoundException('App not found for this API key');
+
+        const isApproved = app.moderationStatus === 'APPROVED';
+
+        return {
+            appId: app.id,
+            appName: app.name,
+            moderationStatus: app.moderationStatus,
+            monetizationEnabled: isApproved,
+            revenueSplit: {
+                developerPercent: Math.round(Number(app.revenueSharePercent) * 100),
+                mavulyPercent: Math.round((1 - Number(app.revenueSharePercent)) * 100),
+            },
+            ads: isApproved
+                ? {
+                    provider: app.adProvider,
+                    adsterraDirectLink: app.adsterraDirectLink,
+                    adsterraScriptUrl: app.adsterraScriptUrl,
+                    bannerAdUnitId: app.bannerAdUnitId,
+                    interstitialAdUnitId: app.interstitialAdUnitId,
+                    rewardedAdUnitId: app.rewardedAdUnitId,
+                }
+                : null,
+            checkout: {
+                endpoint: 'https://api.mavuly.com/api/v1/ledger/app-checkout',
+                currencies: ['NGN', 'USD'],
+            },
+        };
+    }
+
     private async deliverDeveloperPostback(
         developer: { postbackUrl?: string | null; apiSecret?: string | null },
         event: {
@@ -251,6 +290,9 @@ export class LedgerService {
             where: { id: dto.appId, developerId: developer.id },
         });
         if (!app) throw new NotFoundException('Developer app not found for this API key');
+        if (app.moderationStatus !== 'APPROVED') {
+            throw new BadRequestException('This app is still pending admin approval before accepting live payments.');
+        }
 
         const currency = dto.currency === 'NGN' ? 'NGN' : 'USD';
         const liveRate = currency === 'NGN' ? await this.getLiveExchangeRate() : 1;
@@ -460,6 +502,7 @@ export class LedgerService {
                     apiKey: true,
                     postbackUrl: true,
                     kycStatus: true,
+                    developerVerified: true,
                 },
             }),
             this.prisma.developerApp.findMany({
@@ -496,6 +539,10 @@ export class LedgerService {
                 name: a.name,
                 type: a.type,
                 moderationStatus: a.moderationStatus,
+                monetizationEnabled: a.moderationStatus === 'APPROVED',
+                adProvider: a.adProvider,
+                adsterraDirectLink: a.moderationStatus === 'APPROVED' ? a.adsterraDirectLink : null,
+                adsterraScriptUrl: a.moderationStatus === 'APPROVED' ? a.adsterraScriptUrl : null,
                 developerSharePercent: Math.round(Number(a.revenueSharePercent) * 100),
                 mavulyFeePercent: Math.round((1 - Number(a.revenueSharePercent)) * 100),
                 grossRevenueUsd: Number(gross.toFixed(2)),
@@ -512,6 +559,7 @@ export class LedgerService {
             },
             withdrawableUsd: Number(developer.escrowBalance),
             kycStatus: developer.kycStatus,
+            developerVerified: developer.developerVerified,
             hasApiKey: Boolean(developer.apiKey),
             postbackUrl: developer.postbackUrl,
             totals: {

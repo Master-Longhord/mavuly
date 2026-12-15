@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { TransactionType } from '@prisma/client';
 
@@ -11,6 +11,7 @@ export class AdminService {
         const activeTesters = await this.prisma.user.count({ where: { accountType: 'TESTER', isActive: true } });
         const activeCampaigns = await this.prisma.campaign.count({ where: { status: 'ACTIVE' } });
         const pendingKyc = await this.prisma.user.count({ where: { kycStatus: 'PENDING' } });
+        const pendingApps = await this.prisma.developerApp.count({ where: { moderationStatus: 'PENDING' } });
         const openDisputes = await this.prisma.ticket.count({ where: { status: 'OPEN' } });
 
         const payoutsAgg = await this.prisma.transaction.aggregate({
@@ -31,6 +32,7 @@ export class AdminService {
             activeCampaigns,
             totalPayouts,
             pendingKyc,
+            pendingApps,
             openDisputes,
             platformRevenue,
         };
@@ -42,6 +44,7 @@ export class AdminService {
             select: {
                 id: true,
                 name: true,
+                studioName: true,
                 email: true,
                 accountType: true,
                 country: true,
@@ -51,11 +54,165 @@ export class AdminService {
                 escrowBalance: true,
                 referralCode: true,
                 referredBy: { select: { id: true, name: true, referralCode: true } },
-                _count: { select: { referrals: true } },
+                _count: { select: { referrals: true, apps: true } },
                 isActive: true,
                 createdAt: true,
             },
         });
+    }
+
+    async approveDeveloperAccount(userId: string, approved: boolean = true) {
+        const user = await this.prisma.user.findUnique({ where: { id: userId } });
+        if (!user) throw new NotFoundException('Developer account not found');
+
+        const updated = await this.prisma.user.update({
+            where: { id: userId },
+            data: {
+                developerVerified: approved,
+                kycStatus: approved ? 'VERIFIED' : 'PENDING',
+            },
+            select: {
+                id: true,
+                name: true,
+                studioName: true,
+                email: true,
+                developerVerified: true,
+                kycStatus: true,
+            },
+        });
+
+        await this.prisma.notification.create({
+            data: {
+                userId,
+                message: approved
+                    ? '✅ Your Mavuly Developer account has been approved! You can now submit apps for monetization.'
+                    : '⚠️ Your Mavuly Developer account verification has been set back to pending review.',
+            },
+        });
+
+        return {
+            message: approved ? 'Developer account approved!' : 'Developer account set to pending.',
+            developer: updated,
+        };
+    }
+
+    async getAllDeveloperApps(status?: string) {
+        const whereClause = status ? { moderationStatus: status.toUpperCase() } : {};
+
+        const apps = await this.prisma.developerApp.findMany({
+            where: whereClause,
+            orderBy: { createdAt: 'desc' },
+            include: {
+                developer: {
+                    select: {
+                        id: true,
+                        name: true,
+                        studioName: true,
+                        email: true,
+                        phone: true,
+                        developerVerified: true,
+                        apiKey: true,
+                    },
+                },
+            },
+        });
+
+        return apps.map(app => ({
+            id: app.id,
+            name: app.name,
+            type: app.type,
+            version: app.version,
+            description: app.description,
+            moderationStatus: app.moderationStatus,
+            moderationNotes: app.moderationNotes,
+            adProvider: app.adProvider,
+            adsterraDirectLink: app.adsterraDirectLink,
+            adsterraScriptUrl: app.adsterraScriptUrl,
+            bannerAdUnitId: app.bannerAdUnitId,
+            interstitialAdUnitId: app.interstitialAdUnitId,
+            rewardedAdUnitId: app.rewardedAdUnitId,
+            revenueSharePercent: Number(app.revenueSharePercent),
+            grossRevenueUsd: Number(app.grossRevenueUsd),
+            platformFeeUsd: Number(app.platformFeeUsd),
+            developerNetUsd: Number(app.developerNetUsd),
+            createdAt: app.createdAt,
+            developer: app.developer,
+        }));
+    }
+
+    async reviewAndConfigureDeveloperApp(
+        appId: string,
+        dto: {
+            moderationStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+            moderationNotes?: string;
+            adProvider?: string;
+            adsterraDirectLink?: string;
+            adsterraScriptUrl?: string;
+            bannerAdUnitId?: string;
+            interstitialAdUnitId?: string;
+            rewardedAdUnitId?: string;
+            revenueSharePercent?: number;
+        },
+    ) {
+        const app = await this.prisma.developerApp.findUnique({
+            where: { id: appId },
+            include: { developer: true },
+        });
+        if (!app) throw new NotFoundException('Developer app not found');
+
+        if (dto.moderationStatus && !['PENDING', 'APPROVED', 'REJECTED'].includes(dto.moderationStatus)) {
+            throw new BadRequestException('moderationStatus must be PENDING, APPROVED, or REJECTED');
+        }
+
+        const nextStatus = dto.moderationStatus || app.moderationStatus;
+
+        const updatedApp = await this.prisma.developerApp.update({
+            where: { id: appId },
+            data: {
+                moderationStatus: nextStatus,
+                moderationNotes: dto.moderationNotes !== undefined ? dto.moderationNotes : app.moderationNotes,
+                adProvider: dto.adProvider ?? app.adProvider,
+                adsterraDirectLink: dto.adsterraDirectLink !== undefined ? dto.adsterraDirectLink : app.adsterraDirectLink,
+                adsterraScriptUrl: dto.adsterraScriptUrl !== undefined ? dto.adsterraScriptUrl : app.adsterraScriptUrl,
+                bannerAdUnitId: dto.bannerAdUnitId !== undefined ? dto.bannerAdUnitId : app.bannerAdUnitId,
+                interstitialAdUnitId: dto.interstitialAdUnitId !== undefined ? dto.interstitialAdUnitId : app.interstitialAdUnitId,
+                rewardedAdUnitId: dto.rewardedAdUnitId !== undefined ? dto.rewardedAdUnitId : app.rewardedAdUnitId,
+                revenueSharePercent: dto.revenueSharePercent !== undefined ? dto.revenueSharePercent : app.revenueSharePercent,
+            },
+        });
+
+        if (nextStatus === 'APPROVED') {
+            await this.prisma.notification.create({
+                data: {
+                    userId: app.developerId,
+                    message: `🎉 Your app "${app.name}" has been APPROVED! Your Mavuly monetization & Adsterra links are now active on your Developer Dashboard.`,
+                },
+            });
+        } else if (nextStatus === 'REJECTED') {
+            await this.prisma.notification.create({
+                data: {
+                    userId: app.developerId,
+                    message: `⚠️ Your app "${app.name}" requires updates before approval. Note: ${dto.moderationNotes || 'Please check moderation notes.'}`,
+                },
+            });
+        }
+
+        return {
+            message: `App "${updatedApp.name}" updated (${updatedApp.moderationStatus})!`,
+            app: {
+                id: updatedApp.id,
+                name: updatedApp.name,
+                moderationStatus: updatedApp.moderationStatus,
+                moderationNotes: updatedApp.moderationNotes,
+                adProvider: updatedApp.adProvider,
+                adsterraDirectLink: updatedApp.adsterraDirectLink,
+                adsterraScriptUrl: updatedApp.adsterraScriptUrl,
+                bannerAdUnitId: updatedApp.bannerAdUnitId,
+                interstitialAdUnitId: updatedApp.interstitialAdUnitId,
+                rewardedAdUnitId: updatedApp.rewardedAdUnitId,
+                revenueSharePercent: Number(updatedApp.revenueSharePercent),
+            },
+        };
     }
 
     async getReferralLeaderboard() {

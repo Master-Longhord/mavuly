@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Query } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '@prisma/client';
@@ -16,6 +16,38 @@ export class AdminController {
     @Get('users')
     getAllUsers() {
         return this.adminService.getAllUsers();
+    }
+
+    @Patch('developers/:userId/approve')
+    approveDeveloperAccount(
+        @Param('userId') userId: string,
+        @Body() body: { approved?: boolean },
+    ) {
+        return this.adminService.approveDeveloperAccount(userId, body?.approved ?? true);
+    }
+
+    @Get('apps')
+    getAllDeveloperApps(@Query('status') status?: string) {
+        return this.adminService.getAllDeveloperApps(status);
+    }
+
+    @Patch('apps/:appId/review')
+    reviewAndConfigureDeveloperApp(
+        @Param('appId') appId: string,
+        @Body()
+        dto: {
+            moderationStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+            moderationNotes?: string;
+            adProvider?: string;
+            adsterraDirectLink?: string;
+            adsterraScriptUrl?: string;
+            bannerAdUnitId?: string;
+            interstitialAdUnitId?: string;
+            rewardedAdUnitId?: string;
+            revenueSharePercent?: number;
+        },
+    ) {
+        return this.adminService.reviewAndConfigureDeveloperApp(appId, dto);
     }
 
     @Get('referrals')

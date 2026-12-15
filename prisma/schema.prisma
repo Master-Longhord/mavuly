@@ -378,22 +378,28 @@ model Notification {
 }
 
 model DeveloperApp {
-  id                  String            @id @default(uuid())
-  developerId         String            @map("developer_id")
-  name                String
-  type                String            @default("App")
-  version             String?
-  description         String?           @db.Text
-  moderationStatus    String            @default("PENDING") @map("moderation_status")
-  moderationNotes     String?           @db.Text @map("moderation_notes")
-  revenueSharePercent Decimal           @default(0.70) @db.Decimal(4, 2) @map("revenue_share_percent")
-  grossRevenueUsd     Decimal           @default(0.00) @db.Decimal(12, 2) @map("gross_revenue_usd")
-  platformFeeUsd      Decimal           @default(0.00) @db.Decimal(12, 2) @map("platform_fee_usd")
-  developerNetUsd     Decimal           @default(0.00) @db.Decimal(12, 2) @map("developer_net_usd")
-  createdAt           DateTime          @default(now()) @map("created_at")
-  updatedAt           DateTime          @updatedAt @map("updated_at")
-  developer           User              @relation("DeveloperApps", fields: [developerId], references: [id], onDelete: Cascade)
-  revenueEvents       AppRevenueEvent[]
+  id                   String            @id @default(uuid())
+  developerId          String            @map("developer_id")
+  name                 String
+  type                 String            @default("App")
+  version              String?
+  description          String?           @db.Text
+  moderationStatus     String            @default("PENDING") @map("moderation_status")
+  moderationNotes      String?           @db.Text @map("moderation_notes")
+  adProvider           String            @default("ADSTERRA") @map("ad_provider")
+  adsterraDirectLink   String?           @map("adsterra_direct_link")
+  adsterraScriptUrl    String?           @map("adsterra_script_url")
+  bannerAdUnitId       String?           @map("banner_ad_unit_id")
+  interstitialAdUnitId String?           @map("interstitial_ad_unit_id")
+  rewardedAdUnitId     String?           @map("rewarded_ad_unit_id")
+  revenueSharePercent  Decimal           @default(0.70) @db.Decimal(4, 2) @map("revenue_share_percent")
+  grossRevenueUsd      Decimal           @default(0.00) @db.Decimal(12, 2) @map("gross_revenue_usd")
+  platformFeeUsd       Decimal           @default(0.00) @db.Decimal(12, 2) @map("platform_fee_usd")
+  developerNetUsd      Decimal           @default(0.00) @db.Decimal(12, 2) @map("developer_net_usd")
+  createdAt            DateTime          @default(now()) @map("created_at")
+  updatedAt            DateTime          @updatedAt @map("updated_at")
+  developer            User              @relation("DeveloperApps", fields: [developerId], references: [id], onDelete: Cascade)
+  revenueEvents        AppRevenueEvent[]
 
   @@map("developer_apps")
 }
