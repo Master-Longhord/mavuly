@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { S3Client } from '@aws-sdk/client-s3';
@@ -20,6 +20,9 @@ const ALLOWED_UPLOADS: Record<string, string> = {
     'application/octet-stream': 'apk',
     'application/zip': 'zip',
     'application/x-zip-compressed': 'zip',
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/webp': 'webp',
 };
 
 const BOT_USER_AGENT_REGEX = /(curl|postman|insomnia|python-requests|aiohttp|httpx|go-http-client|node-fetch|axios|scrapy|bot|spider|crawler|headless)/i;
@@ -89,6 +92,19 @@ export class HackathonService {
         });
 
         return apiKey;
+    }
+
+    private async ensureHackathonWinner(userId: string) {
+        const winningEntry = await this.prisma.hackathonEntry.findFirst({
+            where: { userId, isWinner: true },
+            orderBy: { createdAt: 'desc' },
+        });
+
+        if (!winningEntry) {
+            throw new ForbiddenException('Access restricted to official Mavuly Hackathon Winners.');
+        }
+
+        return winningEntry;
     }
 
     private async resolveDeveloperByAppKey(appKey: string) {
@@ -233,6 +249,337 @@ export class HackathonService {
         };
     }
 
+    async setHackathonWinnerStatus(
+        entryId: string,
+        dto: {
+            isWinner: boolean;
+            winnerRank?: number;
+            prizeAmountNgn?: number;
+            prizeStatus?: 'PENDING' | 'PROCESSING' | 'PAID';
+            featuredOnDonnela?: boolean;
+        },
+    ) {
+        const entry = await this.prisma.hackathonEntry.findUnique({
+            where: { id: entryId },
+            include: { user: true },
+        });
+        if (!entry) throw new NotFoundException('Hackathon submission not found');
+
+        const updatedEntry = await this.prisma.hackathonEntry.update({
+            where: { id: entryId },
+            data: {
+                isWinner: dto.isWinner,
+                winnerRank: dto.isWinner ? (dto.winnerRank ?? entry.winnerRank ?? 1) : null,
+                prizeAmountNgn: dto.prizeAmountNgn !== undefined ? dto.prizeAmountNgn : entry.prizeAmountNgn,
+                prizeStatus: dto.prizeStatus ?? entry.prizeStatus,
+                featuredOnDonnela: dto.featuredOnDonnela !== undefined ? dto.featuredOnDonnela : entry.featuredOnDonnela,
+            },
+        });
+
+        if (dto.isWinner) {
+            await this.ensureDeveloperApiKey(entry.userId);
+            await this.prisma.user.update({
+                where: { id: entry.userId },
+                data: { developerVerified: true },
+            });
+
+            const rankLabel = updatedEntry.winnerRank ? `#${updatedEntry.winnerRank}` : 'a Winner';
+            await this.prisma.notification.create({
+                data: {
+                    userId: entry.userId,
+                    message: `🏆 Congratulations! "${entry.projectName}" has been selected as ${rankLabel} in the Mavuly Hackathon 2026! Your exclusive Winner Publisher Dashboard is now unlocked.`,
+                },
+            });
+        }
+
+        return {
+            success: true,
+            message: dto.isWinner
+                ? `Crowned "${entry.projectName}" as Hackathon Winner!`
+                : `Removed winner status from "${entry.projectName}".`,
+            entry: {
+                id: updatedEntry.id,
+                projectName: updatedEntry.projectName,
+                teamName: updatedEntry.teamName,
+                isWinner: updatedEntry.isWinner,
+                winnerRank: updatedEntry.winnerRank,
+                prizeAmountNgn: updatedEntry.prizeAmountNgn ? Number(updatedEntry.prizeAmountNgn) : null,
+                prizeStatus: updatedEntry.prizeStatus,
+                featuredOnDonnela: updatedEntry.featuredOnDonnela,
+                developerEmail: entry.user.email,
+            },
+        };
+    }
+
+    async getWinnerDashboard(userId: string) {
+        const winningEntry = await this.ensureHackathonWinner(userId);
+        const sdkAppKey = await this.ensureDeveloperApiKey(userId);
+
+        const [user, apps, telemetry, campaignsAgg] = await Promise.all([
+            this.prisma.user.findUnique({
+                where: { id: userId },
+                select: {
+                    id: true,
+                    name: true,
+                    studioName: true,
+                    email: true,
+                    kycStatus: true,
+                    withdrawalVerified: true,
+                    developerVerified: true,
+                    escrowBalance: true,
+                    referralCode: true,
+                    postbackUrl: true,
+                    referrals: { select: { isEmailVerified: true } },
+                },
+            }),
+            this.prisma.developerApp.findMany({
+                where: { developerId: userId },
+                orderBy: { createdAt: 'desc' },
+                include: {
+                    _count: { select: { revenueEvents: { where: { status: 'COMPLETED' } } } },
+                },
+            }),
+            this.getDeveloperTelemetryCounts(userId),
+            this.prisma.campaign.aggregate({
+                where: { developerId: userId },
+                _sum: { totalBudget: true },
+            }),
+        ]);
+
+        if (!user) throw new NotFoundException('User not found');
+
+        let grossRevenueUsd = 0;
+        let mavulyFeeUsd = 0;
+        let developerNetUsd = 0;
+
+        const formattedApps = apps.map(app => {
+            const gross = Number(app.grossRevenueUsd);
+            const fee = Number(app.platformFeeUsd);
+            const net = Number(app.developerNetUsd);
+            grossRevenueUsd += gross;
+            mavulyFeeUsd += fee;
+            developerNetUsd += net;
+
+            return {
+                id: app.id,
+                name: app.name,
+                type: app.type,
+                version: app.version,
+                category: app.category,
+                description: app.description,
+                repoUrl: app.repoUrl,
+                apkUrl: app.apkUrl,
+                playUrl: app.playUrl,
+                iconUrl: app.iconUrl,
+                screenshots: app.screenshots,
+                privacyPolicyUrl: app.privacyPolicyUrl,
+                hostingStatus: app.hostingStatus,
+                playStoreUrl: app.playStoreUrl,
+                appStoreUrl: app.appStoreUrl,
+                isHackathonWinnerApp: app.isHackathonWinnerApp,
+                moderationStatus: app.moderationStatus,
+                moderationNotes: app.moderationNotes,
+                monetizationEnabled: app.moderationStatus === 'APPROVED',
+                sdkConfigEndpoint: `https://api.mavuly.com/api/v1/ledger/sdk/config/${app.id}`,
+                ads: app.moderationStatus === 'APPROVED'
+                    ? {
+                        provider: app.adProvider,
+                        adsterraDirectLink: app.adsterraDirectLink,
+                        adsterraScriptUrl: app.adsterraScriptUrl,
+                        bannerAdUnitId: app.bannerAdUnitId,
+                        interstitialAdUnitId: app.interstitialAdUnitId,
+                        rewardedAdUnitId: app.rewardedAdUnitId,
+                    }
+                    : null,
+                revenue: {
+                    developerSharePercent: Math.round(Number(app.revenueSharePercent) * 100),
+                    mavulyFeePercent: Math.round((1 - Number(app.revenueSharePercent)) * 100),
+                    grossRevenueUsd: Number(gross.toFixed(2)),
+                    mavulyFeeUsd: Number(fee.toFixed(2)),
+                    developerNetUsd: Number(net.toFixed(2)),
+                    completedTransactions: app._count.revenueEvents,
+                },
+                createdAt: app.createdAt,
+            };
+        });
+
+        const totalMoneySpentUsd = Number(campaignsAgg._sum?.totalBudget || 0);
+        const totalReferrals = user.referrals.length;
+        const verifiedReferrals = user.referrals.filter(r => r.isEmailVerified).length;
+        const code = user.referralCode;
+
+        return {
+            winnerProfile: {
+                entryId: winningEntry.id,
+                teamName: winningEntry.teamName,
+                projectName: winningEntry.projectName,
+                winnerRank: winningEntry.winnerRank,
+                prizeAmountNgn: winningEntry.prizeAmountNgn ? Number(winningEntry.prizeAmountNgn) : null,
+                prizeStatus: winningEntry.prizeStatus,
+                featuredOnDonnela: winningEntry.featuredOnDonnela,
+                kycStatus: user.kycStatus,
+                bankVerified: user.withdrawalVerified,
+                freePublishingUnlocked: true,
+            },
+            sdkCredentials: {
+                sdkAppKey,
+                postbackUrl: user.postbackUrl,
+                appLaunchLink: code ? `https://api.mavuly.com/api/v1/hackathon/launch/${code}` : null,
+                referralCode: code,
+                referralLink: code ? `https://mavuly.com/register?ref=${code}` : null,
+            },
+            stats: {
+                totalUniqueUsers: telemetry.uniqueVerifiedAppUsers,
+                verifiedPlayerEmailsCount: telemetry.verifiedPlayerEmailsCount,
+                totalVerifiedSessions: telemetry.verifiedSessions,
+                totalReferrals,
+                verifiedReferrals,
+                totalAppsPublished: apps.length,
+                totalMoneySpentUsd: Number(totalMoneySpentUsd.toFixed(2)),
+                grossRevenueUsd: Number(grossRevenueUsd.toFixed(2)),
+                mavulyFeeUsd: Number(mavulyFeeUsd.toFixed(2)),
+                developerNetUsd: Number(developerNetUsd.toFixed(2)),
+                withdrawableUsd: Number(user.escrowBalance),
+            },
+            apps: formattedApps,
+        };
+    }
+
+    async generateWinnerUploadPolicy(userId: string, contentType: string, requestedExtension?: string) {
+        await this.ensureHackathonWinner(userId);
+
+        let safeExt = ALLOWED_UPLOADS[contentType];
+        if (contentType === 'application/octet-stream' && requestedExtension) {
+            const cleanReqExt = requestedExtension.replace('.', '').toLowerCase();
+            if (['apk', 'zip', 'mp4', 'webm', 'mov', 'pdf', 'png', 'jpg', 'jpeg', 'webp'].includes(cleanReqExt)) {
+                safeExt = cleanReqExt;
+            }
+        }
+
+        if (!safeExt) {
+            throw new BadRequestException('Unsupported file format. Allowed: APK, ZIP, PNG, JPG, WEBP, MP4, WebM, MOV, PDF.');
+        }
+
+        const bucketName = this.configService.get<string>('MINIO_BUCKET_NAME')!;
+        let endpoint = this.configService.get<string>('MINIO_ENDPOINT')!;
+        if (endpoint.endsWith('/')) endpoint = endpoint.slice(0, -1);
+
+        const fileKey = `winner-apps/${userId}/${uuidv4()}.${safeExt}`;
+
+        const { url, fields } = await createPresignedPost(this.s3Client, {
+            Bucket: bucketName,
+            Key: fileKey,
+            Conditions: [['content-length-range', 1, 524288000]],
+            Fields: { 'Content-Type': contentType },
+            Expires: 3600,
+        });
+
+        const finalUrl = `${endpoint}/${bucketName}/${fileKey}`;
+        return {
+            uploadUrl: url,
+            fields,
+            finalUrl,
+            finalFileUrl: finalUrl,
+        };
+    }
+
+    async publishWinnerApp(
+        userId: string,
+        dto: {
+            name: string;
+            type?: string;
+            version?: string;
+            category?: string;
+            description?: string;
+            repoUrl?: string;
+            apkUrl?: string;
+            playUrl?: string;
+            iconUrl?: string;
+            screenshots?: string[];
+            privacyPolicyUrl?: string;
+        },
+    ) {
+        await this.ensureHackathonWinner(userId);
+
+        if (!dto.name || dto.name.trim().length < 2) {
+            throw new BadRequestException('App name must be at least 2 characters.');
+        }
+
+        const app = await this.prisma.developerApp.create({
+            data: {
+                developerId: userId,
+                name: dto.name.trim(),
+                type: dto.type || 'Game',
+                version: dto.version || '1.0.0',
+                category: dto.category || 'Games',
+                description: dto.description || null,
+                repoUrl: dto.repoUrl || null,
+                apkUrl: dto.apkUrl || null,
+                playUrl: dto.playUrl || null,
+                iconUrl: dto.iconUrl || null,
+                screenshots: Array.isArray(dto.screenshots) ? dto.screenshots.slice(0, 8) : [],
+                privacyPolicyUrl: dto.privacyPolicyUrl || null,
+                hostingStatus: 'PENDING_REVIEW',
+                moderationStatus: 'PENDING',
+                isHackathonWinnerApp: true,
+            },
+        });
+
+        return {
+            success: true,
+            message: 'App submitted to Mavuly Winner Publishing queue ($0 fee)! Our team will deploy it and configure monetization.',
+            app,
+        };
+    }
+
+    async updateWinnerApp(
+        userId: string,
+        appId: string,
+        dto: {
+            name?: string;
+            type?: string;
+            version?: string;
+            category?: string;
+            description?: string;
+            repoUrl?: string;
+            apkUrl?: string;
+            playUrl?: string;
+            iconUrl?: string;
+            screenshots?: string[];
+            privacyPolicyUrl?: string;
+        },
+    ) {
+        await this.ensureHackathonWinner(userId);
+
+        const app = await this.prisma.developerApp.findFirst({
+            where: { id: appId, developerId: userId },
+        });
+        if (!app) throw new NotFoundException('App not found');
+
+        const updated = await this.prisma.developerApp.update({
+            where: { id: appId },
+            data: {
+                name: dto.name !== undefined ? dto.name.trim() : app.name,
+                type: dto.type ?? app.type,
+                version: dto.version ?? app.version,
+                category: dto.category ?? app.category,
+                description: dto.description !== undefined ? dto.description : app.description,
+                repoUrl: dto.repoUrl !== undefined ? dto.repoUrl : app.repoUrl,
+                apkUrl: dto.apkUrl !== undefined ? dto.apkUrl : app.apkUrl,
+                playUrl: dto.playUrl !== undefined ? dto.playUrl : app.playUrl,
+                iconUrl: dto.iconUrl !== undefined ? dto.iconUrl : app.iconUrl,
+                screenshots: Array.isArray(dto.screenshots) ? dto.screenshots.slice(0, 8) : app.screenshots,
+                privacyPolicyUrl: dto.privacyPolicyUrl !== undefined ? dto.privacyPolicyUrl : app.privacyPolicyUrl,
+            },
+        });
+
+        return {
+            success: true,
+            message: 'Winner app updated successfully!',
+            app: updated,
+        };
+    }
+
     async renderOrHandleAppLaunch(
         appKey: string,
         rawIp: string,
@@ -252,41 +599,36 @@ export class HackathonService {
             `https://mavuly.com/register?ref=${developer.referralCode || ''}`;
 
         if (!playerEmail || !this.isValidRealEmail(playerEmail, developer.email)) {
-            const safeTarget = targetRedirect ? encodeURIComponent(targetRedirect) : '';
-            const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Launch ${projectName} — Mavuly Hackathon 2026</title>
-  <style>
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0b0f19; color: #f9fafb; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; box-sizing: border-box; }
-    .card { background: #111827; border: 1px solid #1f2937; border-radius: 16px; max-width: 420px; width: 100%; padding: 28px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); text-align: center; }
-    .badge { display: inline-block; background: rgba(16, 185, 129, 0.15); color: #10b981; font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 999px; margin-bottom: 14px; letter-spacing: 0.5px; }
-    h1 { font-size: 22px; margin: 0 0 8px; color: #ffffff; }
-    p { font-size: 14px; color: #9ca3af; line-height: 1.5; margin: 0 0 20px; }
-    input { width: 100%; padding: 13px 14px; margin-bottom: 12px; border-radius: 10px; border: 1px solid #374151; background: #1f2937; color: #ffffff; font-size: 15px; box-sizing: border-box; outline: none; }
-    input:focus { border-color: #10b981; }
-    button { width: 100%; padding: 14px; border: none; border-radius: 10px; background: #10b981; color: #ffffff; font-size: 16px; font-weight: 700; cursor: pointer; transition: opacity 0.2s; }
-    button:hover { opacity: 0.92; }
-    .bonus { margin-top: 14px; font-size: 12px; color: #6ee7b7; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="badge">MAVULY HACKATHON 2026</div>
-    <h1>${projectName}</h1>
-    <p>Enter your email to launch or download this app and support <strong>${developer.studioName || developer.name || 'the developer'}</strong> in the Mavuly Hackathon!</p>
-    <form method="GET" action="/api/v1/hackathon/launch/${encodeURIComponent(appKey)}">
-      ${safeTarget ? `<input type="hidden" name="target" value="${targetRedirect}" />` : ''}
-      <input type="text" name="name" placeholder="Your Name (optional)" />
-      <input type="email" name="email" placeholder="Enter your email address" required />
-      <button type="submit">Continue to App / Download 🚀</button>
-    </form>
-    <div class="bonus">🎁 We'll also send you +50 Free KudiCoins to play on Mavuly!</div>
-  </div>
-</body>
-</html>`;
+            const devName = developer.studioName || developer.name || 'the developer';
+            const hiddenTarget = targetRedirect
+                ? '<input type="hidden" name="target" value="' + targetRedirect + '" />'
+                : '';
+
+            const html = [
+                '<!DOCTYPE html><html lang="en"><head>',
+                '<meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />',
+                '<title>Launch ' + projectName + ' - Mavuly Hackathon 2026</title>',
+                '<style>',
+                'body{margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#0b0f19;color:#f9fafb;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px;box-sizing:border-box}',
+                '.card{background:#111827;border:1px solid #1f2937;border-radius:16px;max-width:420px;width:100%;padding:28px;box-shadow:0 20px 40px rgba(0,0,0,.5);text-align:center}',
+                '.badge{display:inline-block;background:rgba(16,185,129,.15);color:#10b981;font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;margin-bottom:14px}',
+                'h1{font-size:22px;margin:0 0 8px;color:#fff}p{font-size:14px;color:#9ca3af;line-height:1.5;margin:0 0 20px}',
+                'input{width:100%;padding:13px 14px;margin-bottom:12px;border-radius:10px;border:1px solid #374151;background:#1f2937;color:#fff;font-size:15px;box-sizing:border-box;outline:none}',
+                'button{width:100%;padding:14px;border:none;border-radius:10px;background:#10b981;color:#fff;font-size:16px;font-weight:700;cursor:pointer}',
+                '.bonus{margin-top:14px;font-size:12px;color:#6ee7b7}',
+                '</style></head><body><div class="card">',
+                '<div class="badge">MAVULY HACKATHON 2026</div>',
+                '<h1>' + projectName + '</h1>',
+                '<p>Enter your email to launch or download this app and support <strong>' + devName + '</strong> in the Mavuly Hackathon!</p>',
+                '<form method="GET" action="/api/v1/hackathon/launch/' + encodeURIComponent(appKey) + '">',
+                hiddenTarget,
+                '<input type="text" name="name" placeholder="Your Name (optional)" />',
+                '<input type="email" name="email" placeholder="Enter your email address" required />',
+                '<button type="submit">Continue to App / Download</button>',
+                '</form><div class="bonus">We will also send you +50 Free KudiCoins to play on Mavuly!</div>',
+                '</div></body></html>',
+            ].join('');
+
             return { type: 'html', html };
         }
 
@@ -717,6 +1059,8 @@ export class HackathonService {
         return {
             joined: !!participant,
             entry,
+            isHackathonWinner: Boolean(entry?.isWinner),
+            winnerRank: entry?.winnerRank ?? null,
             sdkAppKey,
             appLaunchLink: code ? `https://api.mavuly.com/api/v1/hackathon/launch/${code}` : null,
             referralCode: code,
@@ -801,6 +1145,8 @@ export class HackathonService {
                     flaggedBotAttempts: telemetry.flaggedBotAttempts,
                     appTelemetry: telemetry,
                     hasSubmitted: !!latestEntry,
+                    isWinner: Boolean(latestEntry?.isWinner),
+                    winnerRank: latestEntry?.winnerRank ?? null,
                     submission: latestEntry,
                 };
             }),
@@ -866,6 +1212,11 @@ export class HackathonService {
                     pitchDeckUrl: entry.pitchDeckUrl,
                     apkUrl: entry.apkUrl,
                     githubUrl: entry.githubUrl,
+                    isWinner: entry.isWinner,
+                    winnerRank: entry.winnerRank,
+                    prizeAmountNgn: entry.prizeAmountNgn ? Number(entry.prizeAmountNgn) : null,
+                    prizeStatus: entry.prizeStatus,
+                    featuredOnDonnela: entry.featuredOnDonnela,
                     submittedAt: entry.createdAt,
                     uniqueVerifiedAppUsers: telemetry.uniqueVerifiedAppUsers,
                     verifiedPlayerEmailsCount: telemetry.verifiedPlayerEmailsCount,
@@ -911,13 +1262,13 @@ export class HackathonService {
         let safeExt = ALLOWED_UPLOADS[contentType];
         if (contentType === 'application/octet-stream' && requestedExtension) {
             const cleanReqExt = requestedExtension.replace('.', '').toLowerCase();
-            if (['apk', 'zip', 'mp4', 'webm', 'mov', 'pdf', 'doc', 'docx', 'ppt', 'pptx'].includes(cleanReqExt)) {
+            if (['apk', 'zip', 'mp4', 'webm', 'mov', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'png', 'jpg', 'jpeg', 'webp'].includes(cleanReqExt)) {
                 safeExt = cleanReqExt;
             }
         }
 
         if (!safeExt) {
-            throw new BadRequestException('Only PDF, DOC, DOCX, PPT, PPTX, MP4, WebM, MOV, APK, and ZIP formats are allowed.');
+            throw new BadRequestException('Only PDF, DOC, DOCX, PPT, PPTX, MP4, WebM, MOV, APK, ZIP, and image formats are allowed.');
         }
 
         const bucketName = this.configService.get<string>('MINIO_BUCKET_NAME')!;

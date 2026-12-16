@@ -383,7 +383,18 @@ model DeveloperApp {
   name                 String
   type                 String            @default("App")
   version              String?
+  category             String?
   description          String?           @db.Text
+  repoUrl              String?           @map("repo_url")
+  apkUrl               String?           @map("apk_url")
+  playUrl              String?           @map("play_url")
+  iconUrl              String?           @map("icon_url")
+  screenshots          String[]          @default([])
+  privacyPolicyUrl     String?           @map("privacy_policy_url")
+  hostingStatus        String            @default("PENDING_REVIEW") @map("hosting_status")
+  playStoreUrl         String?           @map("play_store_url")
+  appStoreUrl          String?           @map("app_store_url")
+  isHackathonWinnerApp Boolean           @default(false) @map("is_hackathon_winner_app")
   moderationStatus     String            @default("PENDING") @map("moderation_status")
   moderationNotes      String?           @db.Text @map("moderation_notes")
   adProvider           String            @default("ADSTERRA") @map("ad_provider")
@@ -443,20 +454,25 @@ model MatchParticipant {
 }
 
 model HackathonEntry {
-  id           String   @id @default(uuid())
-  userId       String   @map("user_id")
-  teamName     String   @map("team_name")
-  projectName  String   @map("project_name")
-  description  String   @db.Text
-  videoUrl     String?  @map("video_url")
-  pitchDeckUrl String?  @map("pitch_deck_url")
-  apkUrl       String?  @map("apk_url")
-  githubUrl    String?  @map("github_url")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  id                String   @id @default(uuid())
+  userId            String   @map("user_id")
+  teamName          String   @map("team_name")
+  projectName       String   @map("project_name")
+  description       String   @db.Text
+  videoUrl          String?  @map("video_url")
+  pitchDeckUrl      String?  @map("pitch_deck_url")
+  apkUrl            String?  @map("apk_url")
+  githubUrl         String?  @map("github_url")
+  isWinner          Boolean  @default(false) @map("is_winner")
+  winnerRank        Int?     @map("winner_rank")
+  prizeAmountNgn    Decimal? @db.Decimal(12, 2) @map("prize_amount_ngn")
+  prizeStatus       String   @default("PENDING") @map("prize_status")
+  featuredOnDonnela Boolean  @default(false) @map("featured_on_donnela")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
 
-  user         User     @relation("UserHackathonEntries", fields: [userId], references: [id])
-  
+  user              User     @relation("UserHackathonEntries", fields: [userId], references: [id])
+
   @@map("hackathon_entries")
 }
 
