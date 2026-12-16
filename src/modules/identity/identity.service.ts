@@ -8,54 +8,66 @@ export class IdentityService {
     constructor(private prisma: PrismaService) { }
 
     async getProfile(userId: string) {
-        const user = await this.prisma.user.findUnique({
-            where: { id: userId },
-            select: {
-                id: true,
-                email: true,
-                role: true,
-                accountType: true,
-                name: true,
-                studioName: true,
-                phone: true,
-                country: true,
-                dob: true,
-                notifications: true,
-                legalName: true,
-                bankName: true,
-                accountNumber: true,
-                accountName: true,
-                withdrawalVerified: true,
-                developerVerified: true,
-                kycStatus: true,
-                bankAccount: true,
-                coinBalance: true,
-                escrowBalance: true,
-                createdAt: true,
-                isEmailVerified: true,
-                referralCode: true,
-                referredById: true,
-                referredBy: {
-                    select: {
-                        id: true,
-                        name: true,
-                        studioName: true,
-                        referralCode: true,
+        const [user, winnerEntry] = await Promise.all([
+            this.prisma.user.findUnique({
+                where: { id: userId },
+                select: {
+                    id: true,
+                    email: true,
+                    role: true,
+                    accountType: true,
+                    name: true,
+                    studioName: true,
+                    phone: true,
+                    country: true,
+                    dob: true,
+                    notifications: true,
+                    legalName: true,
+                    bankName: true,
+                    accountNumber: true,
+                    accountName: true,
+                    withdrawalVerified: true,
+                    developerVerified: true,
+                    kycStatus: true,
+                    bankAccount: true,
+                    coinBalance: true,
+                    escrowBalance: true,
+                    createdAt: true,
+                    isEmailVerified: true,
+                    referralCode: true,
+                    referredById: true,
+                    referredBy: {
+                        select: {
+                            id: true,
+                            name: true,
+                            studioName: true,
+                            referralCode: true,
+                        },
                     },
+                    businessDocUrl: true,
+                    idDocUrl: true,
+                    addressDocUrl: true,
+                    apiKey: true,
+                    apiSecret: true,
+                    postbackUrl: true,
                 },
-                businessDocUrl: true,
-                idDocUrl: true,
-                addressDocUrl: true,
-                apiKey: true,
-                apiSecret: true,
-                postbackUrl: true,
-            },
-        });
+            }),
+            this.prisma.hackathonEntry.findFirst({
+                where: { userId, isWinner: true },
+                select: { id: true, winnerRank: true, prizeAmountNgn: true, prizeStatus: true },
+            }),
+        ]);
 
         if (!user) throw new NotFoundException('User profile not found');
         return {
             ...user,
+            isHackathonWinner: Boolean(winnerEntry),
+            winnerRank: winnerEntry?.winnerRank ?? null,
             referralLink: user.referralCode ? `https://mavuly.com/register?ref=${user.referralCode}` : null,
+            approvalNotice:
+                user.accountType === 'DEVELOPER' && !user.developerVerified
+                    ? 'Your Developer account is pending verification. Verify your bank account or wait for admin approval to unlock full publishing & monetization.'
+                    : null,
         };
     }
 
@@ -436,6 +448,49 @@ export class IdentityService {
         return { message: 'Documents uploaded successfully. Pending admin verification.' };
     }
 
+    private formatDeveloperApp(app: any, dev: any) {
+        const isApproved = app.moderationStatus === 'APPROVED';
+        return {
+            id: app.id,
+            name: app.name,
+            studioName: dev?.studioName || dev?.name || null,
+            productType: app.type.toLowerCase(),
+            version: app.version,
+            category: app.category,
+            description: app.description,
+            repoUrl: app.repoUrl,
+            apkUrl: app.apkUrl,
+            playUrl: app.playUrl,
+            iconUrl: app.iconUrl,
+            screenshots: app.screenshots || [],
+            hostingStatus: app.hostingStatus,
+            playStoreUrl: app.playStoreUrl,
+            appStoreUrl: app.appStoreUrl,
+            isHackathonWinnerApp: app.isHackathonWinnerApp,
+            moderationStatus: app.moderationStatus.toLowerCase(),
+            moderationNotes: app.moderationNotes,
+            monetizationEnabled: isApproved,
+            sdkConfigEndpoint: `https://api.mavuly.com/api/v1/ledger/sdk/config/${app.id}`,
+            ads: isApproved
+                ? {
+                    provider: app.adProvider,
+                    adsterraDirectLink: app.adsterraDirectLink,
+                    adsterraScriptUrl: app.adsterraScriptUrl,
+                    bannerAdUnitId: app.bannerAdUnitId,
+                    interstitialAdUnitId: app.interstitialAdUnitId,
+                    rewardedAdUnitId: app.rewardedAdUnitId,
+                }
+                : null,
+            revenue: {
+                developerSharePercent: Math.round(Number(app.revenueSharePercent || 0.7) * 100),
+                mavulyFeePercent: Math.round((1 - Number(app.revenueSharePercent || 0.7)) * 100),
+                grossRevenueUsd: Number(app.grossRevenueUsd || 0),
+                mavulyFeeUsd: Number(app.platformFeeUsd || 0),
+                developerNetUsd: Number(app.developerNetUsd || 0),
+            },
+        };
+    }
+
     async registerDeveloperApp(developerId: string, dto: { name: string; productType?: string; type?: string; version?: string; description?: string }) {
         const dev = await this.prisma.user.findUnique({ where: { id: developerId } });
         const app = await this.prisma.developerApp.create({
@@ -450,14 +505,8 @@ export class IdentityService {
         });
 
         return {
-            id: app.id,
-            name: app.name,
-            studioName: dev?.studioName || dev?.name || null,
-            productType: app.type.toLowerCase(),
-            version: app.version,
-            description: app.description,
-            moderationStatus: app.moderationStatus.toLowerCase(),
-            moderationNotes: app.moderationNotes
+            ...this.formatDeveloperApp(app, dev),
+            message: 'App submitted successfully! Pending Mavuly team approval and Adsterra monetization setup.',
         };
     }
 
@@ -468,16 +517,7 @@ export class IdentityService {
             orderBy: { createdAt: 'desc' }
         });
 
-        return apps.map(app => ({
-            id: app.id,
-            name: app.name,
-            studioName: dev?.studioName || dev?.name || null,
-            productType: app.type.toLowerCase(),
-            version: app.version,
-            description: app.description,
-            moderationStatus: app.moderationStatus.toLowerCase(),
-            moderationNotes: app.moderationNotes
-        }));
+        return apps.map(app => this.formatDeveloperApp(app, dev));
     }
 
     async getDeveloperAppById(developerId: string, appId: string) {
@@ -487,16 +527,7 @@ export class IdentityService {
         });
         if (!app) throw new NotFoundException('App not found');
 
-        return {
-            id: app.id,
-            name: app.name,
-            studioName: dev?.studioName || dev?.name || null,
-            productType: app.type.toLowerCase(),
-            version: app.version,
-            description: app.description,
-            moderationStatus: app.moderationStatus.toLowerCase(),
-            moderationNotes: app.moderationNotes
-        };
+        return this.formatDeveloperApp(app, dev);
     }
 
     async generateApiKeys(userId: string) {
@@ -505,8 +536,8 @@ export class IdentityService {
             throw new ForbiddenException('Only developers can generate API keys');
         }
 
-        const apiKey = `pk_test_${crypto.randomBytes(16).toString('hex')}`;
-        const apiSecret = `sk_test_${crypto.randomBytes(24).toString('hex')}`;
+        const apiKey = `pk_live_${crypto.randomBytes(16).toString('hex')}`;
+        const apiSecret = `sk_live_${crypto.randomBytes(24).toString('hex')}`;
 
         await this.prisma.user.update({
             where: { id: userId },

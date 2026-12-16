@@ -38,6 +38,10 @@ export class AdminController {
         dto: {
             moderationStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
             moderationNotes?: string;
+            hostingStatus?: 'PENDING_REVIEW' | 'HOSTED_ON_MAVULY' | 'LIVE_ON_STORES';
+            playStoreUrl?: string;
+            appStoreUrl?: string;
+            playUrl?: string;
             adProvider?: string;
             adsterraDirectLink?: string;
             adsterraScriptUrl?: string;

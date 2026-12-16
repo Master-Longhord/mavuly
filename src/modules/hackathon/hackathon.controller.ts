@@ -79,6 +79,91 @@ export class HackathonController {
     return this.hackathonService.getMyEntryStatus(req.user.id);
   }
 
+  @Get('winner/dashboard')
+  async getWinnerDashboard(@Req() req: any) {
+    return this.hackathonService.getWinnerDashboard(req.user.id);
+  }
+
+  @Post('winner/upload-url')
+  async getWinnerUploadUrl(@Req() req: any, @Body() body: { contentType: string; extension?: string }) {
+    return this.hackathonService.generateWinnerUploadPolicy(req.user.id, body.contentType, body.extension);
+  }
+
+  @Post('winner/apps')
+  async publishWinnerApp(
+    @Req() req: any,
+    @Body()
+    body: {
+      name: string;
+      type?: string;
+      version?: string;
+      category?: string;
+      description?: string;
+      repoUrl?: string;
+      apkUrl?: string;
+      playUrl?: string;
+      iconUrl?: string;
+      screenshots?: string[];
+      privacyPolicyUrl?: string;
+    },
+  ) {
+    return this.hackathonService.publishWinnerApp(req.user.id, body);
+  }
+
+  @Patch('winner/apps/:appId')
+  async updateWinnerApp(
+    @Req() req: any,
+    @Param('appId') appId: string,
+    @Body()
+    body: {
+      name?: string;
+      type?: string;
+      version?: string;
+      category?: string;
+      description?: string;
+      repoUrl?: string;
+      apkUrl?: string;
+      playUrl?: string;
+      iconUrl?: string;
+      screenshots?: string[];
+      privacyPolicyUrl?: string;
+    },
+  ) {
+    return this.hackathonService.updateWinnerApp(req.user.id, appId, body);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Patch('submissions/:entryId/winner')
+  async setWinnerStatus(
+    @Param('entryId') entryId: string,
+    @Headers('x-team-key') teamKey?: string,
+    @Query('team_key') queryTeamKey?: string,
+    @Body()
+    body?: {
+      isWinner: boolean;
+      winnerRank?: number;
+      prizeAmountNgn?: number;
+      prizeStatus?: 'PENDING' | 'PROCESSING' | 'PAID';
+      featuredOnDonnela?: boolean;
+    },
+  ) {
+    const expectedKey = this.configService.get<string>('HACKATHON_TEAM_KEY') || 'mavuly_rocks_2026';
+    const providedKey = teamKey || queryTeamKey;
+
+    if (!providedKey || providedKey !== expectedKey) {
+      throw new UnauthorizedException('Invalid team key.');
+    }
+
+    return this.hackathonService.setHackathonWinnerStatus(entryId, {
+      isWinner: Boolean(body?.isWinner),
+      winnerRank: body?.winnerRank,
+      prizeAmountNgn: body?.prizeAmountNgn,
+      prizeStatus: body?.prizeStatus,
+      featuredOnDonnela: body?.featuredOnDonnela,
+    });
+  }
+
   @Public()
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   @Get('launch/:appKey')

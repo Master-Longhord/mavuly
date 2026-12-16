@@ -122,7 +122,18 @@ export class AdminService {
             name: app.name,
             type: app.type,
             version: app.version,
+            category: app.category,
             description: app.description,
+            repoUrl: app.repoUrl,
+            apkUrl: app.apkUrl,
+            playUrl: app.playUrl,
+            iconUrl: app.iconUrl,
+            screenshots: app.screenshots,
+            privacyPolicyUrl: app.privacyPolicyUrl,
+            hostingStatus: app.hostingStatus,
+            playStoreUrl: app.playStoreUrl,
+            appStoreUrl: app.appStoreUrl,
+            isHackathonWinnerApp: app.isHackathonWinnerApp,
             moderationStatus: app.moderationStatus,
             moderationNotes: app.moderationNotes,
             adProvider: app.adProvider,
@@ -145,6 +156,10 @@ export class AdminService {
         dto: {
             moderationStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
             moderationNotes?: string;
+            hostingStatus?: 'PENDING_REVIEW' | 'HOSTED_ON_MAVULY' | 'LIVE_ON_STORES';
+            playStoreUrl?: string;
+            appStoreUrl?: string;
+            playUrl?: string;
             adProvider?: string;
             adsterraDirectLink?: string;
             adsterraScriptUrl?: string;
@@ -171,6 +186,10 @@ export class AdminService {
             data: {
                 moderationStatus: nextStatus,
                 moderationNotes: dto.moderationNotes !== undefined ? dto.moderationNotes : app.moderationNotes,
+                hostingStatus: dto.hostingStatus ?? app.hostingStatus,
+                playStoreUrl: dto.playStoreUrl !== undefined ? dto.playStoreUrl : app.playStoreUrl,
+                appStoreUrl: dto.appStoreUrl !== undefined ? dto.appStoreUrl : app.appStoreUrl,
+                playUrl: dto.playUrl !== undefined ? dto.playUrl : app.playUrl,
                 adProvider: dto.adProvider ?? app.adProvider,
                 adsterraDirectLink: dto.adsterraDirectLink !== undefined ? dto.adsterraDirectLink : app.adsterraDirectLink,
                 adsterraScriptUrl: dto.adsterraScriptUrl !== undefined ? dto.adsterraScriptUrl : app.adsterraScriptUrl,
@@ -185,7 +204,7 @@ export class AdminService {
             await this.prisma.notification.create({
                 data: {
                     userId: app.developerId,
-                    message: `🎉 Your app "${app.name}" has been APPROVED! Your Mavuly monetization & Adsterra links are now active on your Developer Dashboard.`,
+                    message: `🎉 Your app "${app.name}" has been APPROVED! Status: ${updatedApp.hostingStatus}.`,
                 },
             });
         } else if (nextStatus === 'REJECTED') {
@@ -198,20 +217,8 @@ export class AdminService {
         }
 
         return {
-            message: `App "${updatedApp.name}" updated (${updatedApp.moderationStatus})!`,
-            app: {
-                id: updatedApp.id,
-                name: updatedApp.name,
-                moderationStatus: updatedApp.moderationStatus,
-                moderationNotes: updatedApp.moderationNotes,
-                adProvider: updatedApp.adProvider,
-                adsterraDirectLink: updatedApp.adsterraDirectLink,
-                adsterraScriptUrl: updatedApp.adsterraScriptUrl,
-                bannerAdUnitId: updatedApp.bannerAdUnitId,
-                interstitialAdUnitId: updatedApp.interstitialAdUnitId,
-                rewardedAdUnitId: updatedApp.rewardedAdUnitId,
-                revenueSharePercent: Number(updatedApp.revenueSharePercent),
-            },
+            message: `App "${updatedApp.name}" updated (${updatedApp.moderationStatus} / ${updatedApp.hostingStatus})!`,
+            app: updatedApp,
         };
     }
 
