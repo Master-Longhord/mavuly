@@ -257,6 +257,8 @@ export class HackathonService {
             prizeAmountNgn?: number;
             prizeStatus?: 'PENDING' | 'PROCESSING' | 'PAID';
             featuredOnDonnela?: boolean;
+            sendEmail?: boolean;
+            dashboardUrl?: string;
         },
     ) {
         const entry = await this.prisma.hackathonEntry.findUnique({
@@ -276,6 +278,7 @@ export class HackathonService {
             },
         });
 
+        let emailSent = false;
         if (dto.isWinner) {
             await this.ensureDeveloperApiKey(entry.userId);
             await this.prisma.user.update({
@@ -290,10 +293,22 @@ export class HackathonService {
                     message: `🏆 Congratulations! "${entry.projectName}" has been selected as ${rankLabel} in the Mavuly Hackathon 2026! Your exclusive Winner Publisher Dashboard is now unlocked.`,
                 },
             });
+
+            if (dto.sendEmail !== false) {
+                await this.mailService.sendHackathonWinnerEmail(
+                    entry.user.email,
+                    entry.user.studioName || entry.user.name || 'Developer',
+                    updatedEntry.projectName,
+                    updatedEntry.winnerRank,
+                    dto.dashboardUrl || 'https://mavuly.com/winner-dashboard',
+                );
+                emailSent = true;
+            }
         }
 
         return {
             success: true,
+            emailSent,
             message: dto.isWinner
                 ? `Crowned "${entry.projectName}" as Hackathon Winner!`
                 : `Removed winner status from "${entry.projectName}".`,
@@ -308,6 +323,143 @@ export class HackathonService {
                 featuredOnDonnela: updatedEntry.featuredOnDonnela,
                 developerEmail: entry.user.email,
             },
+        };
+    }
+
+    async announceWinnersByEmail(
+        winners: {
+            email: string;
+            winnerRank?: number;
+            prizeAmountNgn?: number;
+            projectName?: string;
+            featuredOnDonnela?: boolean;
+        }[],
+        dashboardUrl: string = 'https://mavuly.com/winner-dashboard',
+    ) {
+        if (!Array.isArray(winners) || winners.length === 0) {
+            throw new BadRequestException('Please provide a non-empty winners array.');
+        }
+
+        const results: { email: string; status: string; projectName?: string; winnerRank?: number | null }[] = [];
+
+        for (const item of winners) {
+            const cleanEmail = (item.email || '').trim().toLowerCase();
+            if (!cleanEmail) continue;
+
+            const user = await this.prisma.user.findFirst({
+                where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+                include: {
+                    hackathonEntries: {
+                        orderBy: { createdAt: 'desc' },
+                        take: 1,
+                    },
+                },
+            });
+
+            if (!user) {
+                results.push({ email: cleanEmail, status: 'USER_NOT_FOUND' });
+                continue;
+            }
+
+            let entry = user.hackathonEntries[0];
+            if (!entry) {
+                entry = await this.prisma.hackathonEntry.create({
+                    data: {
+                        userId: user.id,
+                        teamName: user.studioName || user.name || 'Winning Team',
+                        projectName: item.projectName || 'Mavuly Hackathon Winning Project',
+                        description: 'Official Mavuly Hackathon 2026 Winning Entry',
+                        isWinner: true,
+                        winnerRank: item.winnerRank ?? null,
+                        prizeAmountNgn: item.prizeAmountNgn ?? null,
+                        prizeStatus: 'PAID',
+                        featuredOnDonnela: item.featuredOnDonnela ?? true,
+                    },
+                });
+            } else {
+                entry = await this.prisma.hackathonEntry.update({
+                    where: { id: entry.id },
+                    data: {
+                        projectName: item.projectName || entry.projectName,
+                        isWinner: true,
+                        winnerRank: item.winnerRank !== undefined ? item.winnerRank : entry.winnerRank,
+                        prizeAmountNgn: item.prizeAmountNgn !== undefined ? item.prizeAmountNgn : entry.prizeAmountNgn,
+                        prizeStatus: 'PAID',
+                        featuredOnDonnela: item.featuredOnDonnela ?? true,
+                    },
+                });
+            }
+
+            await this.ensureDeveloperApiKey(user.id);
+            await this.prisma.user.update({
+                where: { id: user.id },
+                data: { developerVerified: true },
+            });
+
+            const rankLabel = entry.winnerRank ? `#${entry.winnerRank}` : 'an Official Winner';
+            await this.prisma.notification.create({
+                data: {
+                    userId: user.id,
+                    message: `🏆 Congratulations! "${entry.projectName}" has been selected as ${rankLabel} in the Mavuly Hackathon 2026! Your Winner Dashboard is now unlocked.`,
+                },
+            });
+
+            await this.mailService.sendHackathonWinnerEmail(
+                user.email,
+                user.studioName || user.name || 'Developer',
+                entry.projectName,
+                entry.winnerRank,
+                dashboardUrl,
+            );
+
+            results.push({
+                email: user.email,
+                status: 'CROWNED_AND_EMAILED',
+                projectName: entry.projectName,
+                winnerRank: entry.winnerRank,
+            });
+        }
+
+        return {
+            success: true,
+            message: 'Winner announcement & email dispatch completed.',
+            totalRequested: winners.length,
+            results,
+        };
+    }
+
+    async broadcastEmailToAllWinners(dashboardUrl: string = 'https://mavuly.com/winner-dashboard') {
+        const winningEntries = await this.prisma.hackathonEntry.findMany({
+            where: { isWinner: true },
+            include: { user: true },
+        });
+
+        let emailsSent = 0;
+        let failed = 0;
+
+        for (const entry of winningEntries) {
+            if (!entry.user?.email) continue;
+            try {
+                await this.mailService.sendHackathonWinnerEmail(
+                    entry.user.email,
+                    entry.user.studioName || entry.user.name || 'Developer',
+                    entry.projectName,
+                    entry.winnerRank,
+                    dashboardUrl,
+                );
+                emailsSent++;
+            } catch (error) {
+                console.error(`Failed to send winner email to ${entry.user.email}:`, error);
+                failed++;
+            }
+        }
+
+        return {
+            success: true,
+            message: 'Broadcast to all crowned winners completed.',
+            totalWinners: winningEntries.length,
+            emailsSent,
+            failed,
         };
     }
 
@@ -521,6 +673,7 @@ export class HackathonService {
                 privacyPolicyUrl: dto.privacyPolicyUrl || null,
                 hostingStatus: 'PENDING_REVIEW',
                 moderationStatus: 'PENDING',
+                revenueSharePercent: 0.60,
                 isHackathonWinnerApp: true,
             },
         });

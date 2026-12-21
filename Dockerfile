@@ -26,6 +26,7 @@ COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/mavuly.pdf ./mavuly.pdf
+COPY --from=builder /app/winner-contract.* ./
 
 EXPOSE 3000
 
