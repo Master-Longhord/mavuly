@@ -20,13 +20,12 @@ export class MailService {
         });
     }
 
-    private getHackathonPdfAttachment(downloadFilename: string) {
-        const rootPdf = path.join(process.cwd(), 'mavuly.pdf');
-        const prismaPdf = path.join(process.cwd(), 'prisma', 'mavuly.pdf');
-        const resolvedPath = fs.existsSync(rootPdf) ? rootPdf : fs.existsSync(prismaPdf) ? prismaPdf : null;
+    private getOptionalAttachment(sourceFilename: string, downloadFilename: string, contentType: string) {
+        const rootFile = path.join(process.cwd(), sourceFilename);
+        const prismaFile = path.join(process.cwd(), 'prisma', sourceFilename);
+        const resolvedPath = fs.existsSync(rootFile) ? rootFile : fs.existsSync(prismaFile) ? prismaFile : null;
 
         if (!resolvedPath) {
-            console.warn('⚠️ WARNING: mavuly.pdf not found in project root!');
             return [];
         }
 
@@ -34,9 +33,24 @@ export class MailService {
             {
                 filename: downloadFilename,
                 path: resolvedPath,
-                contentType: 'application/pdf',
+                contentType,
             },
         ];
+    }
+
+    private getWinnerContractAttachment() {
+        const docxAttachment = this.getOptionalAttachment(
+            'winner-contract.docx',
+            'Mavuly-Game-Publishing-Agreement.docx',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        );
+        if (docxAttachment.length > 0) return docxAttachment;
+
+        return this.getOptionalAttachment(
+            'winner-contract.pdf',
+            'Mavuly-Game-Publishing-Agreement.pdf',
+            'application/pdf',
+        );
     }
 
     async sendPasswordResetEmail(toEmail: string, resetLink: string) {
@@ -120,7 +134,11 @@ export class MailService {
 
     async sendHackathonWelcomeEmail(email: string, name: string, whatsappLink: string) {
         const fromEmail = this.configService.get<string>('FROM_EMAIL') || 'updates@mavuly.com';
-        const attachments = this.getHackathonPdfAttachment('Mavuly-Submission-And-Tracking-Guide.pdf');
+        const attachments = this.getOptionalAttachment(
+            'mavuly.pdf',
+            'Mavuly-Submission-And-Tracking-Guide.pdf',
+            'application/pdf',
+        );
 
         const mailOptions = {
             from: `"Mavuly Hackathon" <${fromEmail}>`,
@@ -167,7 +185,11 @@ export class MailService {
 
     async sendHackathonSubmissionGuideEmail(email: string) {
         const fromEmail = this.configService.get<string>('FROM_EMAIL') || 'updates@mavuly.com';
-        const attachments = this.getHackathonPdfAttachment('Mavuly-Submission-And-Tracking-Guide.pdf');
+        const attachments = this.getOptionalAttachment(
+            'mavuly.pdf',
+            'Mavuly-Submission-And-Tracking-Guide.pdf',
+            'application/pdf',
+        );
 
         const mailOptions = {
             from: `"The Mavuly Team" <${fromEmail}>`,
@@ -234,6 +256,83 @@ export class MailService {
         }
     }
 
+    async sendHackathonWinnerEmail(
+        email: string,
+        name: string,
+        projectName: string,
+        winnerRank: number | null,
+        dashboardUrl: string = 'https://mavuly.com/winner-dashboard',
+    ) {
+        const fromEmail = this.configService.get<string>('FROM_EMAIL') || 'updates@mavuly.com';
+        const attachments = this.getWinnerContractAttachment();
+        const rankText = winnerRank ? `#${winnerRank}` : 'an Official Winner';
+
+        const mailOptions = {
+            from: `"The Mavuly Team" <${fromEmail}>`,
+            to: email,
+            subject: `🏆 Congratulations! ${projectName} is a Mavuly Hackathon 2026 Winner`,
+            html: `
+                <div style="font-family: Arial, sans-serif; padding: 24px; max-width: 640px; margin: 0 auto; color: #1f2937; line-height: 1.65; border: 1px solid #e5e7eb; border-radius: 12px;">
+                    <p>Hi ${name},</p>
+                    <p>We are thrilled to officially announce that <strong>${projectName}</strong> has been selected as <strong>${rankText}</strong> of the <strong>Mavuly Hackathon 2026</strong>!</p>
+                    <p>Your exclusive <strong>Mavuly Winner Publisher Dashboard</strong> is now unlocked on your account.</p>
+
+                    <h3 style="color: #065f46; margin-top: 24px;">WHAT YOU CAN DO INSIDE YOUR WINNER DASHBOARD</h3>
+                    <ul>
+                        <li>Publish and host your app/game on Mavuly with $0 tester fees.</li>
+                        <li>Submit your GitHub repository and store assets for Google Play and Apple App Store publishing.</li>
+                        <li>Track your live user traction, active sessions and revenue share in real time.</li>
+                        <li>Review and sign your Publishing Agreement.</li>
+                        <li>Verify your bank account for payouts and prize disbursement.</li>
+                    </ul>
+
+                    <div style="text-align: center; margin: 28px 0;">
+                        <a href="${dashboardUrl}" style="background-color: #10b981; color: white; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Open Your Winner Dashboard 🚀</a>
+                        <p style="font-size: 13px; color: #6b7280; margin-top: 10px;">Log in using this email address at: <a href="${dashboardUrl}">${dashboardUrl}</a></p>
+                    </div>
+
+                    <h3 style="color: #111827; margin-top: 28px;">YOUR PUBLISHING AGREEMENT, IN PLAIN ENGLISH</h3>
+                    <p>To publish your game on the Google Play Store and Apple App Store, we need you to sign our <strong>Game Publishing and Revenue Share Agreement</strong>, attached to this email and available in your dashboard. The agreement is with <strong>Donella</strong>, the parent company of <strong>Mavuly Tech LTD</strong>. Here is what the key terms mean:</p>
+
+                    <ol style="padding-left: 20px;">
+                        <li style="margin-bottom: 10px;"><strong>You own your game.</strong> You keep all rights to your game and source code. We only get a licence to build, host, publish and promote it.</li>
+                        <li style="margin-bottom: 10px;"><strong>We publish exclusively.</strong> Donella is the exclusive publisher of your game for <strong>3 years</strong>, worldwide. You agree not to release the same game through another publisher or account during that time. The agreement then renews yearly unless either side gives 90 days' notice.</li>
+                        <li style="margin-bottom: 10px;"><strong>You earn 60% of net revenue.</strong> Net revenue is what is left after Apple/Google's commission, payment gateway fees, refunds and chargebacks, and taxes. You receive 60% and Mavuly keeps 40%. For example, on a $10 in-app purchase where the Store takes 30% ($3.00), the net is $7.00: you receive $4.20 and Mavuly keeps $2.80. On $10 of ad revenue, with no Store fee, you receive $6.00.</li>
+                        <li style="margin-bottom: 10px;"><strong>It costs you nothing.</strong> Mavuly pays the Apple and Google developer account fees, servers, hosting, DevOps and user acquisition, and none of these is deducted from your share.</li>
+                        <li style="margin-bottom: 10px;"><strong>We handle the technical side.</strong> You never get access to our servers. You add Mavuly to your GitHub repository and submit your store assets in the dashboard, and we handle builds, deployment and Store publishing. Your games run on separate, resource-limited hosting so no app can affect another. Your source code stays confidential and is deleted from our systems if we part ways.</li>
+                        <li style="margin-bottom: 10px;"><strong>You get paid transparently.</strong> You receive a revenue statement every <strong>quarter</strong> and payment within 30 days, with a right to audit our records once a year.</li>
+                        <li style="margin-bottom: 10px;"><strong>Your responsibilities.</strong> Deliver a store-ready build, keep the game compliant with Store policies, fix critical bugs within 7 days and other bugs within 30 days, and confirm the game is your own original work.</li>
+                        <li style="margin-bottom: 10px;"><strong>Your hackathon prize is separate.</strong> It is not deducted from your revenue share and has been paid to your bank accounts as confirmed on Friday, 18th December 2026.</li>
+                        <li style="margin-bottom: 10px;"><strong>Leaving.</strong> Either side can end the agreement for serious unremedied breach. You keep earning your share on revenue received after the end, and we will help transfer your Store listing to your own developer account if you ask.</li>
+                    </ol>
+
+                    <p>The Agreement simply protects both sides: your source code and our platform details stay confidential.</p>
+                    <p style="font-size: 13px; color: #6b7280;"><em>This is a summary to help you, not a replacement for the agreement itself. Please read the full document, and we encourage you to get your own legal advice before signing.</em></p>
+
+                    <h3 style="color: #065f46; margin-top: 24px;">NEXT STEPS</h3>
+                    <ol style="padding-left: 20px;">
+                        <li>Read and sign the Publishing Agreement.</li>
+                        <li>Submit your GitHub repository access and store assets in the dashboard.</li>
+                        <li>Verify your bank account for payouts and prize disbursement.</li>
+                    </ol>
+
+                    <p>If you have any questions about your publisher onboarding or the agreement, reply directly to this email or reach out to the Mavuly team on WhatsApp at <strong>07059660161</strong> or in the group.</p>
+                    <p>Welcome to the Mavuly Publisher family!<br/><br/>
+                    <strong>The Mavuly Team</strong><br/>
+                    <a href="https://mavuly.com">https://mavuly.com</a></p>
+                </div>
+            `,
+            attachments,
+        };
+
+        try {
+            const info = await this.transporter.sendMail(mailOptions);
+            console.log(`✅ BREVO SUCCESS: Winner email sent to ${email} (Message ID: ${info.messageId})`);
+        } catch (error) {
+            console.error('❌ BREVO ERROR:', error);
+        }
+    }
+
     async sendPlayerMavulyInviteEmail(
         playerEmail: string,
         playerName: string | null,
@@ -242,62 +341,53 @@ export class MailService {
         referralCode: string | null,
     ) {
         const fromEmail = this.configService.get<string>('FROM_EMAIL') || 'updates@mavuly.com';
-        const signupLink = referralCode
+        const loginLink = referralCode
             ? `https://mavuly.com/register?ref=${referralCode}`
-            : `https://mavuly.com/register`;
-
-        const greetingName = playerName || 'there';
+            : `https://mavuly.com/login`;
+        const firstName = playerName ? playerName.trim().split(' ')[0] : 'there';
 
         const mailOptions = {
-            from: `"Mavuly" <${fromEmail}>`,
+            from: `"The Mavuly Team" <${fromEmail}>`,
             to: playerEmail,
-            subject: "You're Invited to Mavuly: Play Games, Test Apps & Earn Real Rewards (+50 Free KudiCoins)",
-            text: `Hi ${greetingName},\n\nThank you for trying out ${projectName} by ${developerName} during the Mavuly Hackathon 2026.\n\nAs a thank-you for supporting an independent developer, we have reserved +50 Free KudiCoins for you on Mavuly so you can jump straight into your first match at no cost.\n\nWhat You Get When You Join Mavuly:\n- Live Multiplayer & 1v1 Arcade: Compete in Ludo, Whot, Uno, Monopoly, Word Clash, Math Duel, Trivia Rush, Tile Match, and Snooker against real players or solo.\n- Earn USD Testing New Apps: Try upcoming apps and games from African and global developers, share honest feedback, and earn real USD directly in your wallet.\n- Fast Bank Withdrawals: Convert your KudiCoins to USD (1,000 KudiCoins = $1.00) and withdraw straight to any Nigerian bank account via Flutterwave with simple bank-account verification.\n- Free Daily Rewards: Play without depositing - claim +20 Daily Login Coins, complete Daily Quests, and access free coin refills whenever your balance runs low.\n\nJoin Mavuly & Claim +50 Free Coins: ${signupLink}\n\nWe look forward to seeing you on Mavuly.\n\nBest regards,\nThe Mavuly Team\nhttps://mavuly.com`,
+            subject: 'Welcome to Mavuly — Earn Mavuly Coins & Rewards! 🎮',
             html: `
-                <div style="font-family: Arial, sans-serif; padding: 24px; max-width: 600px; margin: 0 auto; color: #1f2937; line-height: 1.6; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <span style="display: inline-block; background-color: #ecfdf5; color: #059669; font-size: 12px; font-weight: bold; padding: 6px 14px; border-radius: 999px; letter-spacing: 0.5px;">MAVULY GAMING &amp; QA MARKETPLACE</span>
+                <div style="font-family: Arial, sans-serif; padding: 24px; max-width: 600px; margin: 0 auto; color: #1f2937; line-height: 1.65; border: 1px solid #e5e7eb; border-radius: 12px;">
+                    <p>Hi ${firstName},</p>
+                    <p>Welcome to <strong>Mavuly</strong>! You joined to test your developer friend's hackathon app${projectName ? ` (<strong>${projectName}</strong>)` : ''}, and your support helps them improve it and gain traction.</p>
+                    <p>There's more for you here too.</p>
+
+                    <div style="background-color: #ecfdf5; padding: 14px 18px; border-left: 4px solid #10b981; margin: 20px 0;">
+                        <h3 style="margin: 0 0 4px; color: #065f46;">Earn Mavuly Coins</h3>
+                        <p style="margin: 0; font-weight: bold; color: #111827;">1,000 Mavuly Coins = $1</p>
                     </div>
 
-                    <h2 style="color: #111827; margin-top: 0; text-align: center;">Play Games. Test New Apps. Get Paid.</h2>
+                    <h3 style="color: #111827;">Boost your balance with referrals</h3>
+                    <p>Invite friends with your personal referral link. Every successful referral earns you <strong>100 Mavuly Coins</strong> (and your friend gets <strong>50 Mavuly Coins</strong>). The more friends who join, the more you can earn.</p>
+                    <p>A successful referral means your friend signs up with your link and verifies their account.</p>
+                    <p>You can track your referrals and coin balance on your dashboard.</p>
 
-                    <p>Hi ${greetingName},</p>
-                    <p>Thank you for trying out <strong>${projectName}</strong> by <strong>${developerName}</strong> during the <strong>Mavuly Hackathon 2026</strong>.</p>
-                    <p>As a thank-you for supporting an independent developer, we have reserved <strong>+50 Free KudiCoins</strong> for you on <strong>Mavuly</strong> so you can jump straight into your first match at no cost.</p>
-
-                    <div style="background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; padding: 18px; margin: 22px 0;">
-                        <h3 style="margin-top: 0; color: #111827; font-size: 16px;">What You Get When You Join Mavuly:</h3>
-                        <ul style="padding-left: 18px; margin-bottom: 0;">
-                            <li style="margin-bottom: 10px;"><strong>Live Multiplayer &amp; 1v1 Arcade:</strong> Compete in Ludo, Whot, Uno, Monopoly, Word Clash, Math Duel, Trivia Rush, Tile Match, and Snooker against real players or solo.</li>
-                            <li style="margin-bottom: 10px;"><strong>Earn USD Testing New Apps:</strong> Try upcoming apps and games from African and global developers, share honest feedback, and earn real USD directly in your wallet.</li>
-                            <li style="margin-bottom: 10px;"><strong>Fast Bank Withdrawals:</strong> Convert your KudiCoins to USD (<strong>1,000 KudiCoins = $1.00</strong>) and withdraw straight to any Nigerian bank account via Flutterwave with simple bank-account verification.</li>
-                            <li style="margin-bottom: 0;"><strong>Free Daily Rewards:</strong> Play without depositing—claim <strong>+20 Daily Login Coins</strong>, complete Daily Quests, and access free coin refills whenever your balance runs low.</li>
-                        </ul>
-                    </div>
+                    <h3 style="color: #111827;">Get started</h3>
+                    <ol style="padding-left: 20px;">
+                        <li>Log in or create your account: <a href="${loginLink}">${loginLink}</a></li>
+                        <li>Test your friend's app and share your honest feedback.</li>
+                        <li>Copy your referral link from your dashboard.</li>
+                        <li>Share it with friends and watch your coins grow.</li>
+                    </ol>
 
                     <div style="text-align: center; margin: 28px 0;">
-                        <a href="${signupLink}" style="background-color: #10b981; color: #ffffff; padding: 15px 30px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 16px; display: inline-block;">Join Mavuly &amp; Claim +50 Free Coins</a>
+                        <a href="${loginLink}" style="background-color: #10b981; color: white; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Start Earning 🚀</a>
                     </div>
 
-                    <p style="font-size: 13px; color: #6b7280; text-align: center;">
-                        Or open this invite link in your browser:<br/>
-                        <a href="${signupLink}" style="color: #059669;">${signupLink}</a>
-                    </p>
-
-                    <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
-
-                    <p style="font-size: 13px; color: #6b7280; margin-bottom: 0;">
-                        We look forward to seeing you on Mavuly.<br/><br/>
-                        Best regards,<br/>
-                        <strong>The Mavuly Team</strong> &bull; <a href="https://mavuly.com" style="color: #059669;">https://mavuly.com</a>
-                    </p>
+                    <p>Welcome aboard,<br/>
+                    <strong>The Mavuly Team</strong><br/>
+                    <a href="https://mavuly.com">https://mavuly.com</a></p>
                 </div>
             `,
         };
 
         try {
             const info = await this.transporter.sendMail(mailOptions);
-            console.log(`✅ BREVO SUCCESS: Player invite email sent to ${playerEmail} (Message ID: ${info.messageId})`);
+            console.log(`✅ BREVO SUCCESS: Tester welcome email sent to ${playerEmail} (Message ID: ${info.messageId})`);
         } catch (error) {
             console.error('❌ BREVO ERROR:', error);
         }

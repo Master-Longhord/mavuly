@@ -146,6 +146,8 @@ export class HackathonController {
       prizeAmountNgn?: number;
       prizeStatus?: 'PENDING' | 'PROCESSING' | 'PAID';
       featuredOnDonnela?: boolean;
+      sendEmail?: boolean;
+      dashboardUrl?: string;
     },
   ) {
     const expectedKey = this.configService.get<string>('HACKATHON_TEAM_KEY') || 'mavuly_rocks_2026';
@@ -161,7 +163,55 @@ export class HackathonController {
       prizeAmountNgn: body?.prizeAmountNgn,
       prizeStatus: body?.prizeStatus,
       featuredOnDonnela: body?.featuredOnDonnela,
+      sendEmail: body?.sendEmail,
+      dashboardUrl: body?.dashboardUrl,
     });
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Post('winners/announce-by-email')
+  async announceWinnersByEmail(
+    @Headers('x-team-key') teamKey?: string,
+    @Query('team_key') queryTeamKey?: string,
+    @Body()
+    body?: {
+      dashboardUrl?: string;
+      winners: {
+        email: string;
+        winnerRank?: number;
+        prizeAmountNgn?: number;
+        projectName?: string;
+        featuredOnDonnela?: boolean;
+      }[];
+    },
+  ) {
+    const expectedKey = this.configService.get<string>('HACKATHON_TEAM_KEY') || 'mavuly_rocks_2026';
+    const providedKey = teamKey || queryTeamKey;
+
+    if (!providedKey || providedKey !== expectedKey) {
+      throw new UnauthorizedException('Invalid team key.');
+    }
+
+    return this.hackathonService.announceWinnersByEmail(body?.winners || [], body?.dashboardUrl);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Post('winners/broadcast-email')
+  async broadcastWinnerEmails(
+    @Headers('x-team-key') teamKey?: string,
+    @Query('team_key') queryTeamKey?: string,
+    @Body() body?: { dashboardUrl?: string },
+  ) {
+    const expectedKey = this.configService.get<string>('HACKATHON_TEAM_KEY') || 'mavuly_rocks_2026';
+    const providedKey = teamKey || queryTeamKey;
+
+    if (!providedKey || providedKey !== expectedKey) {
+      throw new UnauthorizedException('Invalid team key.');
+    }
+
+    return this.hackathonService.broadcastEmailToAllWinners(body?.dashboardUrl);
   }
 
   @Public()
