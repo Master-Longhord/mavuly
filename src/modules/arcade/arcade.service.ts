@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { JoinMatchDto } from './dto/join-match.dto';
 import { SubmitScoreDto } from './dto/submit-score.dto';
@@ -8,12 +9,52 @@ import { GameType, MatchStatus, TransactionType } from '@prisma/client';
 
 @Injectable()
 export class ArcadeService {
-    constructor(private prisma: PrismaService) { }
+    private readonly FREE_WIN_REWARD = 5;
+    private readonly MAX_DAILY_REWARDED_WINS = 20;
+
+    constructor(
+        private prisma: PrismaService,
+        private configService: ConfigService,
+    ) { }
+
+    private isPvpEnabled(): boolean {
+        return this.configService.get<string>('PVP_ENABLED') === 'true';
+    }
 
     async joinMatch(userId: string, dto: JoinMatchDto) {
         return this.prisma.$transaction(async (tx) => {
             const user = await tx.user.findUnique({ where: { id: userId } });
-            if (!user || user.coinBalance < dto.stakeAmount) {
+            if (!user) {
+                throw new NotFoundException('User not found');
+            }
+
+            if (!this.isPvpEnabled()) {
+                const botName = pickBotName();
+                const newMatch = await tx.arcadeMatch.create({
+                    data: {
+                        gameType: dto.gameType,
+                        stakeAmount: 0,
+                        prizeAmount: this.FREE_WIN_REWARD,
+                        boardSeed: generateBoardSeed(),
+                        player1Id: userId,
+                        isBotOpponent: true,
+                        botName,
+                        status: MatchStatus.PLAYING,
+                    },
+                });
+
+                return {
+                    matchId: newMatch.id,
+                    boardSeed: newMatch.boardSeed,
+                    role: 'player1',
+                    isBotOpponent: true,
+                    botName,
+                    stakeAmount: 0,
+                    prizeAmount: this.FREE_WIN_REWARD,
+                };
+            }
+
+            if (user.coinBalance < dto.stakeAmount) {
                 throw new BadRequestException('Insufficient coin balance to enter match');
             }
 
@@ -169,40 +210,80 @@ export class ArcadeService {
         });
 
         if (isTie) {
-            await tx.user.update({ where: { id: match.player1Id }, data: { coinBalance: { increment: match.stakeAmount } } });
-            if (!match.isBotOpponent) {
-                await tx.user.update({ where: { id: match.player2Id }, data: { coinBalance: { increment: match.stakeAmount } } });
+            if (match.stakeAmount > 0) {
+                await tx.user.update({ where: { id: match.player1Id }, data: { coinBalance: { increment: match.stakeAmount } } });
+                if (!match.isBotOpponent && match.player2Id) {
+                    await tx.user.update({ where: { id: match.player2Id }, data: { coinBalance: { increment: match.stakeAmount } } });
+                }
             }
-            return { status: MatchStatus.SETTLED, message: 'Tie - stake refunded', winnerId: null, playerScore, opponentScore };
+            return {
+                status: MatchStatus.SETTLED,
+                message: match.stakeAmount > 0 ? 'Tie - stake refunded' : 'It is a tie!',
+                winnerId: null,
+                prize: 0,
+                playerScore,
+                opponentScore,
+            };
         }
 
         if (winnerId === 'ghost_bot') {
-            return { status: MatchStatus.SETTLED, message: 'The bot won this round', winnerId: 'ghost_bot', playerScore, opponentScore };
+            return {
+                status: MatchStatus.SETTLED,
+                message: 'The AI won this round',
+                winnerId: 'ghost_bot',
+                prize: 0,
+                playerScore,
+                opponentScore,
+            };
         }
 
-        await tx.user.update({
-            where: { id: winnerId },
-            data: { coinBalance: { increment: match.prizeAmount } },
-        });
+        let awardedPrize = match.prizeAmount;
+        if (match.stakeAmount === 0) {
+            const startOfToday = new Date();
+            startOfToday.setUTCHours(0, 0, 0, 0);
+            const rewardedWinsToday = await tx.transaction.count({
+                where: {
+                    userId: winnerId,
+                    reference: { startsWith: 'FREE-WIN-' },
+                    createdAt: { gte: startOfToday },
+                },
+            });
 
-        await tx.transaction.create({
-            data: {
-                userId: winnerId,
-                amount: match.prizeAmount,
-                type: TransactionType.PVP_WIN,
-                status: 'COMPLETED',
-                reference: `WIN-${match.id}-${winnerId}`,
-                description: `Won ${match.gameType} match`,
-            },
-        });
+            if (rewardedWinsToday >= this.MAX_DAILY_REWARDED_WINS) {
+                awardedPrize = 0;
+            }
+        }
+
+        if (awardedPrize > 0) {
+            await tx.user.update({
+                where: { id: winnerId },
+                data: { coinBalance: { increment: awardedPrize } },
+            });
+
+            await tx.transaction.create({
+                data: {
+                    userId: winnerId,
+                    amount: awardedPrize,
+                    type: match.stakeAmount === 0 ? TransactionType.REWARD : TransactionType.PVP_WIN,
+                    status: 'COMPLETED',
+                    reference: match.stakeAmount === 0 ? `FREE-WIN-${match.id}-${winnerId}` : `WIN-${match.id}-${winnerId}`,
+                    description: `Won ${match.gameType} match`,
+                },
+            });
+        }
 
         return {
             status: MatchStatus.SETTLED,
-            message: winnerId === userId ? 'You won!' : 'You lost this round.',
+            message:
+                winnerId === userId
+                    ? awardedPrize > 0
+                        ? `You won! +${awardedPrize} KudiCoins`
+                        : 'You won! (Daily coin win cap reached — play unlimited for fun!)'
+                    : 'You lost this round.',
             winnerId,
-            prize: match.prizeAmount,
+            prize: awardedPrize,
             playerScore,
-            opponentScore
+            opponentScore,
         };
     }
 

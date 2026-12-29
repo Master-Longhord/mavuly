@@ -362,8 +362,8 @@ export class MailService {
                     </div>
 
                     <h3 style="color: #111827;">Boost your balance with referrals</h3>
-                    <p>Invite friends with your personal referral link. Every successful referral earns you <strong>100 Mavuly Coins</strong> (and your friend gets <strong>50 Mavuly Coins</strong>). The more friends who join, the more you can earn.</p>
-                    <p>A successful referral means your friend signs up with your link and verifies their account.</p>
+                    <p>Invite friends with your personal referral link. Every successful referral earns you <strong>50 Mavuly Coins</strong> (and your friend gets <strong>25 Mavuly Coins</strong>). The more friends who join, the more you can earn.</p>
+                    <p>A successful referral means your friend signs up with your link, verifies their email, and links a unique phone number.</p>
                     <p>You can track your referrals and coin balance on your dashboard.</p>
 
                     <h3 style="color: #111827;">Get started</h3>

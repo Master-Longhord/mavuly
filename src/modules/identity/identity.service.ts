@@ -1,11 +1,104 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import * as crypto from 'crypto';
 
 @Injectable()
 export class IdentityService {
-    constructor(private prisma: PrismaService) { }
+    private readonly REFERRER_BONUS_COINS = 50;
+    private readonly INVITEE_BONUS_COINS = 25;
+
+    constructor(
+        private prisma: PrismaService,
+        private configService: ConfigService,
+    ) { }
+
+    private normalizePhone(rawPhone?: string | null): string | null {
+        if (!rawPhone || !rawPhone.trim()) return null;
+        const cleaned = rawPhone.replace(/[\s\-().]/g, '');
+        if (/^0[789]\d{9}$/.test(cleaned)) {
+            return `+234${cleaned.substring(1)}`;
+        }
+        if (/^234[789]\d{9}$/.test(cleaned)) {
+            return `+${cleaned}`;
+        }
+        if (/^\+[1-9]\d{9,14}$/.test(cleaned)) {
+            return cleaned;
+        }
+        throw new BadRequestException('Please enter a valid phone number (e.g. 08031234567 or +2348031234567).');
+    }
+
+    private getPhoneVariants(normalizedPhone: string): string[] {
+        const variants = [normalizedPhone];
+        if (normalizedPhone.startsWith('+234') && normalizedPhone.length === 14) {
+            variants.push(`0${normalizedPhone.slice(4)}`);
+            variants.push(normalizedPhone.slice(1));
+        }
+        return variants;
+    }
+
+    private async creditReferralRewardsIfEligible(
+        referredUserId: string,
+        referredUserName: string,
+        referredById: string | null,
+        isEmailVerified: boolean,
+        hasPhone: boolean,
+    ): Promise<number> {
+        if (!referredById || referredById === referredUserId || !isEmailVerified || !hasPhone) {
+            return 0;
+        }
+
+        const referrerTxRef = `REF-${referredUserId}`;
+        const inviteeTxRef = `REF-WELCOME-${referredUserId}`;
+        const existingTx = await this.prisma.transaction.findUnique({ where: { reference: referrerTxRef } });
+        if (existingTx) return 0;
+
+        await this.prisma.$transaction([
+            this.prisma.user.update({
+                where: { id: referredById },
+                data: { coinBalance: { increment: this.REFERRER_BONUS_COINS } },
+            }),
+            this.prisma.transaction.create({
+                data: {
+                    userId: referredById,
+                    amount: this.REFERRER_BONUS_COINS,
+                    type: 'REFERRAL_BONUS',
+                    status: 'COMPLETED',
+                    reference: referrerTxRef,
+                    description: `Referral bonus for inviting ${referredUserName}`,
+                },
+            }),
+            this.prisma.notification.create({
+                data: {
+                    userId: referredById,
+                    message: `🎉 ${referredUserName} joined Mavuly using your referral link! You earned +${this.REFERRER_BONUS_COINS} KudiCoins.`,
+                },
+            }),
+            this.prisma.user.update({
+                where: { id: referredUserId },
+                data: { coinBalance: { increment: this.INVITEE_BONUS_COINS } },
+            }),
+            this.prisma.transaction.create({
+                data: {
+                    userId: referredUserId,
+                    amount: this.INVITEE_BONUS_COINS,
+                    type: 'REFERRAL_BONUS',
+                    status: 'COMPLETED',
+                    reference: inviteeTxRef,
+                    description: 'Referral welcome bonus for joining via an invite link',
+                },
+            }),
+            this.prisma.notification.create({
+                data: {
+                    userId: referredUserId,
+                    message: `🎁 Welcome bonus! You earned +${this.INVITEE_BONUS_COINS} KudiCoins for joining Mavuly via a referral link.`,
+                },
+            }),
+        ]);
+
+        return this.INVITEE_BONUS_COINS;
+    }
 
     async getProfile(userId: string) {
         const [user, winnerEntry] = await Promise.all([
@@ -76,19 +169,61 @@ export class IdentityService {
         if (dto.dob) {
             updateData.dob = new Date(dto.dob);
         }
-        return this.prisma.user.update({
+
+        if (dto.phone !== undefined) {
+            const normalizedPhone = this.normalizePhone(dto.phone);
+            if (!normalizedPhone) {
+                throw new BadRequestException('Phone number cannot be empty.');
+            }
+            const existingPhoneUser = await this.prisma.user.findFirst({
+                where: {
+                    phone: { in: this.getPhoneVariants(normalizedPhone) },
+                    id: { not: userId },
+                },
+                select: { id: true },
+            });
+            if (existingPhoneUser) {
+                throw new ConflictException('Phone number is already linked to another Mavuly account.');
+            }
+            updateData.phone = normalizedPhone;
+        }
+
+        const updatedUser = await this.prisma.user.update({
             where: { id: userId },
             data: updateData,
             select: {
                 id: true,
                 name: true,
+                email: true,
                 studioName: true,
                 phone: true,
                 country: true,
                 dob: true,
                 notifications: true,
+                isEmailVerified: true,
+                referredById: true,
             },
         });
+
+        if (updatedUser.phone && updatedUser.isEmailVerified && updatedUser.referredById) {
+            await this.creditReferralRewardsIfEligible(
+                updatedUser.id,
+                updatedUser.name || updatedUser.email,
+                updatedUser.referredById,
+                updatedUser.isEmailVerified,
+                true,
+            );
+        }
+
+        return {
+            id: updatedUser.id,
+            name: updatedUser.name,
+            studioName: updatedUser.studioName,
+            phone: updatedUser.phone,
+            country: updatedUser.country,
+            dob: updatedUser.dob,
+            notifications: updatedUser.notifications,
+        };
     }
 
     async claimDailyReward(userId: string) {
@@ -272,7 +407,7 @@ export class IdentityService {
             referrerName: referrer.studioName || referrer.name || 'Mavuly Member',
             studioName: referrer.studioName,
             accountType: referrer.accountType,
-            inviteeBonusCoins: 50,
+            inviteeBonusCoins: this.INVITEE_BONUS_COINS,
         };
     }
 
@@ -297,64 +432,25 @@ export class IdentityService {
             data: { referredById: referrer.id },
         });
 
-        let coinsAwarded = 0;
-        if (user.isEmailVerified) {
-            const referrerTxRef = `REF-${user.id}`;
-            const inviteeTxRef = `REF-WELCOME-${user.id}`;
-            const existingTx = await this.prisma.transaction.findUnique({ where: { reference: referrerTxRef } });
+        const coinsAwarded = await this.creditReferralRewardsIfEligible(
+            user.id,
+            user.name || user.email,
+            referrer.id,
+            user.isEmailVerified,
+            Boolean(user.phone),
+        );
 
-            if (!existingTx) {
-                await this.prisma.$transaction([
-                    this.prisma.user.update({
-                        where: { id: referrer.id },
-                        data: { coinBalance: { increment: 100 } },
-                    }),
-                    this.prisma.transaction.create({
-                        data: {
-                            userId: referrer.id,
-                            amount: 100,
-                            type: 'REFERRAL_BONUS',
-                            status: 'COMPLETED',
-                            reference: referrerTxRef,
-                            description: `Referral bonus for inviting ${user.name || user.email}`,
-                        },
-                    }),
-                    this.prisma.notification.create({
-                        data: {
-                            userId: referrer.id,
-                            message: `🎉 ${user.name || user.email} linked your referral code! You earned +100 KudiCoins.`,
-                        },
-                    }),
-                    this.prisma.user.update({
-                        where: { id: user.id },
-                        data: { coinBalance: { increment: 50 } },
-                    }),
-                    this.prisma.transaction.create({
-                        data: {
-                            userId: user.id,
-                            amount: 50,
-                            type: 'REFERRAL_BONUS',
-                            status: 'COMPLETED',
-                            reference: inviteeTxRef,
-                            description: `Referral welcome bonus from ${referrer.studioName || referrer.name || 'referrer'}`,
-                        },
-                    }),
-                    this.prisma.notification.create({
-                        data: {
-                            userId: user.id,
-                            message: `🎁 Welcome bonus! You earned +50 KudiCoins for linking ${referrer.studioName || referrer.name || 'a friend'}'s referral code.`,
-                        },
-                    }),
-                ]);
-                coinsAwarded = 50;
-            }
+        const referrerLabel = referrer.studioName || referrer.name || 'referrer';
+        let message = `Successfully linked to ${referrerLabel}! You received +${this.INVITEE_BONUS_COINS} KudiCoins.`;
+        if (coinsAwarded === 0) {
+            message = !user.phone
+                ? `Linked to ${referrerLabel}! Add your unique phone number on your profile to unlock your +${this.INVITEE_BONUS_COINS} KudiCoins bonus.`
+                : `Linked to ${referrerLabel}! Verify your email to unlock your +${this.INVITEE_BONUS_COINS} KudiCoins bonus.`;
         }
 
         return {
             success: true,
-            message: coinsAwarded > 0
-                ? `Successfully linked to ${referrer.studioName || referrer.name || 'referrer'}! You received +50 KudiCoins.`
-                : `Successfully linked to ${referrer.studioName || referrer.name || 'referrer'}! Verify your email to unlock your +50 KudiCoins bonus.`,
+            message,
             coinsAwarded,
             referredBy: {
                 id: referrer.id,
@@ -374,7 +470,7 @@ export class IdentityService {
                 },
                 referrals: {
                     orderBy: { createdAt: 'desc' },
-                    select: { id: true, name: true, createdAt: true, isEmailVerified: true }
+                    select: { id: true, name: true, createdAt: true, isEmailVerified: true, phone: true }
                 }
             }
         });
@@ -387,22 +483,27 @@ export class IdentityService {
         });
         const earnings = Number(earningsAgg._sum?.amount || 0);
 
-        const activeReferrals = user.referrals.filter((r) => r.isEmailVerified).length;
+        const activeReferrals = user.referrals.filter((r) => r.isEmailVerified && Boolean(r.phone)).length;
 
         const history = user.referrals.map((r) => ({
             id: r.id,
             name: r.name,
             date: r.createdAt,
-            reward: 100,
-            status: r.isEmailVerified ? 'Completed' : 'Pending Verification'
+            reward: this.REFERRER_BONUS_COINS,
+            status:
+                r.isEmailVerified && Boolean(r.phone)
+                    ? 'Completed'
+                    : !r.isEmailVerified
+                      ? 'Pending Email Verification'
+                      : 'Pending Phone Number',
         }));
 
         return {
             referralCode: user.referralCode,
             referralLink: user.referralCode ? `https://mavuly.com/register?ref=${user.referralCode}` : null,
             referredBy: user.referredBy || null,
-            referrerRewardCoins: 100,
-            inviteeRewardCoins: 50,
+            referrerRewardCoins: this.REFERRER_BONUS_COINS,
+            inviteeRewardCoins: this.INVITEE_BONUS_COINS,
             totalReferrals: user.referrals.length,
             activeReferrals,
             earnings,
@@ -473,17 +574,17 @@ export class IdentityService {
             sdkConfigEndpoint: `https://api.mavuly.com/api/v1/ledger/sdk/config/${app.id}`,
             ads: isApproved
                 ? {
-                    provider: app.adProvider,
-                    adsterraDirectLink: app.adsterraDirectLink,
-                    adsterraScriptUrl: app.adsterraScriptUrl,
-                    bannerAdUnitId: app.bannerAdUnitId,
-                    interstitialAdUnitId: app.interstitialAdUnitId,
-                    rewardedAdUnitId: app.rewardedAdUnitId,
-                }
+                      provider: app.adProvider,
+                      adsterraDirectLink: app.adsterraDirectLink,
+                      adsterraScriptUrl: app.adsterraScriptUrl,
+                      bannerAdUnitId: app.bannerAdUnitId,
+                      interstitialAdUnitId: app.interstitialAdUnitId,
+                      rewardedAdUnitId: app.rewardedAdUnitId,
+                  }
                 : null,
             revenue: {
-                developerSharePercent: Math.round(Number(app.revenueSharePercent || 0.7) * 100),
-                mavulyFeePercent: Math.round((1 - Number(app.revenueSharePercent || 0.7)) * 100),
+                developerSharePercent: Math.round(Number(app.revenueSharePercent || 0.6) * 100),
+                mavulyFeePercent: Math.round((1 - Number(app.revenueSharePercent || 0.6)) * 100),
                 grossRevenueUsd: Number(app.grossRevenueUsd || 0),
                 mavulyFeeUsd: Number(app.platformFeeUsd || 0),
                 developerNetUsd: Number(app.developerNetUsd || 0),
@@ -553,6 +654,10 @@ export class IdentityService {
     }
 
     async claimAdRefill(userId: string) {
+        if (this.configService.get<string>('AD_REFILL_ENABLED') !== 'true') {
+            throw new ForbiddenException('Ad coin refills are currently disabled. Play free games or complete daily quests to earn KudiCoins!');
+        }
+
         const REWARD = 25;
 
         return this.prisma.$transaction(async (tx) => {

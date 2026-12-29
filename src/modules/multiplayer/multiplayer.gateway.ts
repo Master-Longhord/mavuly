@@ -227,21 +227,25 @@ export class MultiplayerGateway implements OnGatewayConnection, OnGatewayDisconn
   @SubscribeMessage('quick_match')
   async handleQuickMatch(
     @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { gameType: GameType, stakeAmount: number, maxPlayers: number, vsBot?: boolean }
+    @MessageBody() payload: { gameType: GameType, stakeAmount?: number, maxPlayers?: number, vsBot?: boolean }
   ) {
     if (!this.checkRateLimit(client)) return;
     try {
+      const forceBotMode = !this.multiplayerService.isPvpEnabled() || Boolean(payload.vsBot);
+      const stake = forceBotMode && !this.multiplayerService.isPvpEnabled() ? 0 : (payload.stakeAmount ?? 0);
+      const maxPlayers = payload.maxPlayers ?? 2;
+
       const { match, isNew } = await this.multiplayerService.quickMatch(
         client.data.userId,
         payload.gameType,
-        payload.stakeAmount,
-        payload.maxPlayers,
-        payload.vsBot,
+        stake,
+        maxPlayers,
+        forceBotMode,
         this.getActiveMemoryMatchIds()
       );
       client.join(match.id);
 
-      if (payload.vsBot) {
+      if (forceBotMode) {
         client.emit('room_created', { match, serverTime: Date.now() });
         await this.launchMatchAndBroadcast(client.data.userId, match.id);
         return;
@@ -389,7 +393,7 @@ export class MultiplayerGateway implements OnGatewayConnection, OnGatewayDisconn
         client.emit('room_cancelled', {
           matchId: payload.matchId,
           reason: 'expired',
-          message: 'Match session expired and your stake has been refunded.',
+          message: 'Match session expired.',
           serverTime: Date.now()
         });
         return;
@@ -779,18 +783,29 @@ export class MultiplayerGateway implements OnGatewayConnection, OnGatewayDisconn
       if (!state || state.currentTurnUserId !== botUserId) return;
 
       const executeMove = async (currentState: any) => {
+        const botPlayer = currentState.players.find((p: any) => p.userId === botUserId);
+        if (!botPlayer) return;
+
         let chosenTokenId: number | undefined;
         let chosenDistance: number | undefined;
 
-        if (currentState.movableByDistance) {
-          const distances = Object.keys(currentState.movableByDistance).map(Number);
-          if (distances.length > 0) {
-            chosenDistance = distances[0];
-            chosenTokenId = currentState.movableByDistance[chosenDistance]![0];
+        for (const dist of currentState.availableMoves || []) {
+          for (const token of botPlayer.tokens) {
+            if (token.position === 0 && dist === 6) {
+              chosenTokenId = token.id;
+              chosenDistance = dist;
+              break;
+            }
+            if (token.position > 0 && token.position + dist <= 57) {
+              chosenTokenId = token.id;
+              chosenDistance = dist;
+              break;
+            }
           }
+          if (chosenTokenId !== undefined) break;
         }
 
-        if (!chosenTokenId || !chosenDistance) return;
+        if (chosenTokenId === undefined || chosenDistance === undefined) return;
 
         const { game: afterMove, winnerId, movableByDistance } = this.ludoService.moveToken(matchId, botUserId, chosenTokenId, chosenDistance);
         if (winnerId) {
