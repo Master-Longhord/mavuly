@@ -46,6 +46,7 @@ export class AdminService {
                 name: true,
                 studioName: true,
                 email: true,
+                phone: true,
                 accountType: true,
                 country: true,
                 kycStatus: true,
@@ -239,6 +240,7 @@ export class AdminService {
                         id: true,
                         name: true,
                         email: true,
+                        phone: true,
                         isEmailVerified: true,
                         createdAt: true,
                     },
@@ -248,7 +250,7 @@ export class AdminService {
 
         return usersWithReferrals
             .map(u => {
-                const verifiedReferrals = u.referrals.filter(r => r.isEmailVerified).length;
+                const verifiedReferrals = u.referrals.filter(r => r.isEmailVerified && Boolean(r.phone)).length;
                 return {
                     id: u.id,
                     name: u.studioName || u.name,
@@ -258,11 +260,11 @@ export class AdminService {
                     referralLink: u.referralCode ? `https://mavuly.com/register?ref=${u.referralCode}` : null,
                     totalReferrals: u.referrals.length,
                     verifiedReferrals,
-                    coinsEarned: verifiedReferrals * 100,
+                    coinsEarned: verifiedReferrals * 50,
                     referredUsers: u.referrals,
                 };
             })
-            .sort((a, b) => b.totalReferrals - a.totalReferrals);
+            .sort((a, b) => b.verifiedReferrals - a.verifiedReferrals);
     }
 
     async getAllCampaigns() {

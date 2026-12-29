@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { GameType, MatchStatus } from '@prisma/client';
+import { GameType, MatchStatus, TransactionType } from '@prisma/client';
 import * as crypto from 'crypto';
 import { pickBotName } from '../arcade/utils/ghost-bot.util';
 
@@ -10,10 +11,19 @@ export const MIN_STAKE = 10;
 export const MAX_HUMAN_STAKE = 500;
 export const MAX_BOT_STAKE = 100;
 export const MAX_DAILY_BOT_MATCHES = 10;
+export const FREE_WIN_REWARD = 5;
+const MAX_DAILY_REWARDED_WINS = 20;
 
 @Injectable()
 export class MultiplayerService {
-    constructor(private prisma: PrismaService) { }
+    constructor(
+        private prisma: PrismaService,
+        private configService: ConfigService,
+    ) { }
+
+    isPvpEnabled(): boolean {
+        return this.configService.get<string>('PVP_ENABLED') === 'true';
+    }
 
     private generateRoomCode(): string {
         return crypto.randomBytes(3).toString('hex').toUpperCase();
@@ -54,11 +64,13 @@ export class MultiplayerService {
                 return { expired: false };
             }
 
-            for (const p of match.participants) {
-                await tx.user.update({
-                    where: { id: p.userId },
-                    data: { coinBalance: { increment: match.stakeAmount } }
-                });
+            if (match.stakeAmount > 0) {
+                for (const p of match.participants) {
+                    await tx.user.update({
+                        where: { id: p.userId },
+                        data: { coinBalance: { increment: match.stakeAmount } }
+                    });
+                }
             }
 
             await tx.multiplayerMatch.update({
@@ -69,7 +81,9 @@ export class MultiplayerService {
             return {
                 expired: true,
                 matchId,
-                message: 'Room expired due to inactivity. Your stake has been refunded.'
+                message: match.stakeAmount > 0
+                    ? 'Room expired due to inactivity. Your stake has been refunded.'
+                    : 'Room expired due to inactivity.'
             };
         });
     }
@@ -152,6 +166,10 @@ export class MultiplayerService {
     }
 
     async getRoomInfo(roomCode: string, activeMemoryMatchIds?: Set<string>) {
+        if (!this.isPvpEnabled()) {
+            throw new BadRequestException('PvP rooms are currently disabled. Play for free against AI!');
+        }
+
         await this.cleanupExpiredWaitingRooms(activeMemoryMatchIds);
 
         const match = await this.prisma.multiplayerMatch.findUnique({
@@ -173,6 +191,32 @@ export class MultiplayerService {
         activeMemoryMatchIds?: Set<string>,
         isVsBot?: boolean
     ) {
+        if (!this.isPvpEnabled()) {
+            if (!isVsBot) {
+                throw new BadRequestException('PvP rooms are currently disabled. Play for free against AI!');
+            }
+
+            await this.ensureUserHasNoActiveMatch(userId, activeMemoryMatchIds);
+
+            const createdFree = await this.prisma.multiplayerMatch.create({
+                data: {
+                    gameType,
+                    stakeAmount: 0,
+                    prizePool: FREE_WIN_REWARD,
+                    maxPlayers: Math.max(2, Math.min(4, maxPlayers || 2)),
+                    roomCode: this.generateRoomCode(),
+                    hostId: userId,
+                    status: MatchStatus.WAITING_OPPONENT,
+                    participants: {
+                        create: [{ userId }]
+                    }
+                },
+                include: { participants: { include: { user: { select: { name: true } } } } }
+            });
+
+            return this.formatMatch(createdFree);
+        }
+
         if (stakeAmount < MIN_STAKE) throw new BadRequestException(`Minimum stake is ${MIN_STAKE} coins`);
         const maxAllowed = isVsBot ? MAX_BOT_STAKE : MAX_HUMAN_STAKE;
         if (stakeAmount > maxAllowed) {
@@ -219,6 +263,10 @@ export class MultiplayerService {
     }
 
     async joinRoom(userId: string, roomCode: string, expectedStake?: number, activeMemoryMatchIds?: Set<string>) {
+        if (!this.isPvpEnabled()) {
+            throw new BadRequestException('PvP rooms are currently disabled. Play for free against AI!');
+        }
+
         const target = await this.prisma.multiplayerMatch.findUnique({
             where: { roomCode: roomCode.toUpperCase() }
         });
@@ -280,9 +328,16 @@ export class MultiplayerService {
         vsBot?: boolean,
         activeMemoryMatchIds?: Set<string>
     ) {
-        if (vsBot) {
+        if (!this.isPvpEnabled() || vsBot) {
             return {
-                match: await this.createPrivateRoom(userId, gameType, stakeAmount, maxPlayers, activeMemoryMatchIds, true),
+                match: await this.createPrivateRoom(
+                    userId,
+                    gameType,
+                    this.isPvpEnabled() ? stakeAmount : 0,
+                    maxPlayers,
+                    activeMemoryMatchIds,
+                    true
+                ),
                 isNew: true
             };
         }
@@ -345,17 +400,24 @@ export class MultiplayerService {
             }
 
             if (match.hostId === userId) {
-                for (const p of match.participants) {
-                    await tx.user.update({
-                        where: { id: p.userId },
-                        data: { coinBalance: { increment: match.stakeAmount } }
-                    });
+                if (match.stakeAmount > 0) {
+                    for (const p of match.participants) {
+                        await tx.user.update({
+                            where: { id: p.userId },
+                            data: { coinBalance: { increment: match.stakeAmount } }
+                        });
+                    }
                 }
                 await tx.multiplayerMatch.update({
                     where: { id: matchId },
                     data: { status: MatchStatus.EXPIRED_REFUNDED, prizePool: 0 }
                 });
-                return { cancelled: true, message: 'Host left. Room closed and all players refunded.' };
+                return {
+                    cancelled: true,
+                    message: match.stakeAmount > 0
+                        ? 'Host left. Room closed and all players refunded.'
+                        : 'Room closed.'
+                };
             } else {
                 const isParticipant = match.participants.some(p => p.userId === userId);
                 if (!isParticipant) throw new BadRequestException('Not in this room');
@@ -363,13 +425,15 @@ export class MultiplayerService {
                 await tx.matchParticipant.delete({
                     where: { matchId_userId: { matchId, userId } }
                 });
-                await tx.user.update({
-                    where: { id: userId },
-                    data: { coinBalance: { increment: match.stakeAmount } }
-                });
+                if (match.stakeAmount > 0) {
+                    await tx.user.update({
+                        where: { id: userId },
+                        data: { coinBalance: { increment: match.stakeAmount } }
+                    });
+                }
                 const updatedMatch = await tx.multiplayerMatch.update({
                     where: { id: matchId },
-                    data: { prizePool: { decrement: match.stakeAmount } },
+                    data: { prizePool: match.stakeAmount > 0 ? { decrement: match.stakeAmount } : 0 },
                     include: { participants: { include: { user: { select: { name: true } } } } }
                 });
                 return { cancelled: false, match: this.formatMatch(updatedMatch) };
@@ -391,14 +455,19 @@ export class MultiplayerService {
         if (match.status !== MatchStatus.WAITING_OPPONENT) throw new BadRequestException('Game already started');
 
         const needsBotFill = match.participants.length === 1;
-        if (needsBotFill) {
+        if (needsBotFill && match.stakeAmount > 0) {
             if (match.stakeAmount > MAX_BOT_STAKE) {
                 throw new BadRequestException(`Maximum stake against a bot is ${MAX_BOT_STAKE} coins.`);
             }
             await this.checkDailyBotLimit(userId);
         }
 
-        const effectivePrizePool = needsBotFill ? match.stakeAmount * 2 : match.prizePool;
+        const effectivePrizePool =
+            match.stakeAmount === 0
+                ? FREE_WIN_REWARD
+                : needsBotFill
+                  ? match.stakeAmount * 2
+                  : match.prizePool;
 
         const updatedMatch = await this.prisma.multiplayerMatch.update({
             where: { id: roomId },
@@ -434,17 +503,54 @@ export class MultiplayerService {
         return this.formatMatch(updatedMatch, botParticipants);
     }
 
+    private async updateHumanStreak(tx: any, userId: string) {
+        const today = new Date().toISOString().slice(0, 10);
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user) return;
+
+        const sameDay = user.lastStreakDate === today;
+        const matchesToday = (sameDay ? user.matchesPlayedToday : 0) + 1;
+
+        let newStreak = user.streakDays;
+        if (!sameDay) {
+            if (user.lastStreakDate) {
+                const lastDate = new Date(user.lastStreakDate);
+                const currentDate = new Date(today);
+                const diffDays = Math.round((currentDate.getTime() - lastDate.getTime()) / 86400000);
+                newStreak = diffDays === 1 ? newStreak + 1 : 1;
+            } else {
+                newStreak = 1;
+            }
+        }
+
+        await tx.user.update({
+            where: { id: userId },
+            data: {
+                streakDays: newStreak,
+                lastStreakDate: today,
+                matchesPlayedToday: matchesToday,
+            }
+        });
+    }
+
     async settleGame(roomId: string, winnerId: string) {
         return this.prisma.$transaction(async (tx) => {
             const match = await tx.multiplayerMatch.findUnique({ where: { id: roomId } });
             if (!match) throw new NotFoundException('Match not found');
 
             const isBotWinner = winnerId.startsWith('bot_');
+            const isFreeGame = match.stakeAmount === 0;
 
             if (match.status === MatchStatus.SETTLED) {
-                const existingPrize = isBotWinner ? 0 : match.prizePool - Math.floor(match.prizePool * 0.15);
+                const existingPrize = isBotWinner
+                    ? 0
+                    : isFreeGame
+                      ? match.prizePool
+                      : match.prizePool - Math.floor(match.prizePool * 0.15);
                 return { winnerPrize: existingPrize, isBotWinner };
             }
+
+            await this.updateHumanStreak(tx, match.hostId);
 
             if (isBotWinner) {
                 await tx.multiplayerMatch.update({
@@ -452,42 +558,63 @@ export class MultiplayerService {
                     data: { status: 'SETTLED', winnerId: null, updatedAt: new Date() }
                 });
 
-                await tx.transaction.create({
-                    data: {
-                        userId: match.hostId,
-                        amount: match.stakeAmount,
-                        type: 'PLATFORM_PROFIT',
-                        status: 'COMPLETED',
-                        reference: `MULTI-BOTWIN-${roomId}`,
-                        description: `Bot won multiplayer ${match.gameType} match`,
-                    }
-                });
+                if (!isFreeGame && match.stakeAmount > 0) {
+                    await tx.transaction.create({
+                        data: {
+                            userId: match.hostId,
+                            amount: match.stakeAmount,
+                            type: TransactionType.PLATFORM_PROFIT,
+                            status: 'COMPLETED',
+                            reference: `MULTI-BOTWIN-${roomId}`,
+                            description: `Bot won multiplayer ${match.gameType} match`,
+                        }
+                    });
+                }
 
                 return { winnerPrize: 0, isBotWinner: true };
             }
 
-            const platformRake = Math.floor(match.prizePool * 0.15);
-            const winnerPrize = match.prizePool - platformRake;
+            let winnerPrize = isFreeGame
+                ? FREE_WIN_REWARD
+                : match.prizePool - Math.floor(match.prizePool * 0.15);
+
+            if (isFreeGame) {
+                const startOfToday = new Date();
+                startOfToday.setUTCHours(0, 0, 0, 0);
+                const rewardedWinsToday = await tx.transaction.count({
+                    where: {
+                        userId: winnerId,
+                        reference: { startsWith: 'FREE-WIN-' },
+                        createdAt: { gte: startOfToday },
+                    },
+                });
+                if (rewardedWinsToday >= MAX_DAILY_REWARDED_WINS) {
+                    winnerPrize = 0;
+                }
+            }
 
             await tx.multiplayerMatch.update({
                 where: { id: roomId },
                 data: { status: 'SETTLED', winnerId, updatedAt: new Date() }
             });
 
-            await tx.user.update({
-                where: { id: winnerId },
-                data: { coinBalance: { increment: winnerPrize } }
-            });
+            if (winnerPrize > 0) {
+                await tx.user.update({
+                    where: { id: winnerId },
+                    data: { coinBalance: { increment: winnerPrize } }
+                });
 
-            await tx.transaction.create({
-                data: {
-                    userId: winnerId,
-                    amount: winnerPrize,
-                    type: 'PVP_WIN',
-                    status: 'COMPLETED',
-                    reference: `MULTI-WIN-${roomId}`,
-                }
-            });
+                await tx.transaction.create({
+                    data: {
+                        userId: winnerId,
+                        amount: winnerPrize,
+                        type: isFreeGame ? TransactionType.REWARD : TransactionType.PVP_WIN,
+                        status: 'COMPLETED',
+                        reference: isFreeGame ? `FREE-WIN-MULTI-${roomId}` : `MULTI-WIN-${roomId}`,
+                        description: isFreeGame ? `Won free ${match.gameType} match vs AI` : `Won ${match.gameType} match`,
+                    }
+                });
+            }
 
             return { winnerPrize, isBotWinner: false };
         });

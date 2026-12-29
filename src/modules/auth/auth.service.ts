@@ -15,12 +15,49 @@ import { GoogleAuthDto } from './dto/google-auth.dto';
 
 @Injectable()
 export class AuthService {
+    private readonly REFERRER_BONUS_COINS = 50;
+    private readonly INVITEE_BONUS_COINS = 25;
+
     constructor(
         private prisma: PrismaService,
         private jwtService: JwtService,
         private configService: ConfigService,
         private mailService: MailService,
     ) { }
+
+    private normalizePhone(rawPhone?: string | null): string | null {
+        if (!rawPhone || !rawPhone.trim()) return null;
+        const cleaned = rawPhone.replace(/[\s\-().]/g, '');
+        if (/^0[789]\d{9}$/.test(cleaned)) {
+            return `+234${cleaned.substring(1)}`;
+        }
+        if (/^234[789]\d{9}$/.test(cleaned)) {
+            return `+${cleaned}`;
+        }
+        if (/^\+[1-9]\d{9,14}$/.test(cleaned)) {
+            return cleaned;
+        }
+        throw new BadRequestException('Please enter a valid phone number (e.g. 08031234567 or +2348031234567).');
+    }
+
+    private getPhoneVariants(normalizedPhone: string): string[] {
+        const variants = [normalizedPhone];
+        if (normalizedPhone.startsWith('+234') && normalizedPhone.length === 14) {
+            variants.push(`0${normalizedPhone.slice(4)}`);
+            variants.push(normalizedPhone.slice(1));
+        }
+        return variants;
+    }
+
+    private async assertPhoneNotTaken(normalizedPhone: string) {
+        const existingPhoneUser = await this.prisma.user.findFirst({
+            where: { phone: { in: this.getPhoneVariants(normalizedPhone) } },
+            select: { id: true },
+        });
+        if (existingPhoneUser) {
+            throw new ConflictException('Phone number is already linked to another Mavuly account.');
+        }
+    }
 
     private async generateUniqueReferralCode(seedName: string): Promise<string> {
         const cleaned = (seedName || 'USR').toUpperCase().replace(/[^A-Z]/g, '');
@@ -35,8 +72,13 @@ export class AuthService {
         return `${baseName}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     }
 
-    private async creditReferralRewardsIfEligible(referredUserId: string, referredUserName: string, referredById: string | null) {
-        if (!referredById || referredById === referredUserId) return;
+    private async creditReferralRewardsIfEligible(
+        referredUserId: string,
+        referredUserName: string,
+        referredById: string | null,
+        hasVerifiedPhone: boolean,
+    ) {
+        if (!referredById || referredById === referredUserId || !hasVerifiedPhone) return;
 
         const referrerTxRef = `REF-${referredUserId}`;
         const inviteeTxRef = `REF-WELCOME-${referredUserId}`;
@@ -47,12 +89,12 @@ export class AuthService {
         await this.prisma.$transaction([
             this.prisma.user.update({
                 where: { id: referredById },
-                data: { coinBalance: { increment: 100 } },
+                data: { coinBalance: { increment: this.REFERRER_BONUS_COINS } },
             }),
             this.prisma.transaction.create({
                 data: {
                     userId: referredById,
-                    amount: 100,
+                    amount: this.REFERRER_BONUS_COINS,
                     type: 'REFERRAL_BONUS',
                     status: 'COMPLETED',
                     reference: referrerTxRef,
@@ -62,17 +104,17 @@ export class AuthService {
             this.prisma.notification.create({
                 data: {
                     userId: referredById,
-                    message: `🎉 ${referredUserName} joined Mavuly using your referral link! You earned +100 KudiCoins.`,
+                    message: `🎉 ${referredUserName} joined Mavuly using your referral link! You earned +${this.REFERRER_BONUS_COINS} KudiCoins.`,
                 },
             }),
             this.prisma.user.update({
                 where: { id: referredUserId },
-                data: { coinBalance: { increment: 50 } },
+                data: { coinBalance: { increment: this.INVITEE_BONUS_COINS } },
             }),
             this.prisma.transaction.create({
                 data: {
                     userId: referredUserId,
-                    amount: 50,
+                    amount: this.INVITEE_BONUS_COINS,
                     type: 'REFERRAL_BONUS',
                     status: 'COMPLETED',
                     reference: inviteeTxRef,
@@ -82,19 +124,26 @@ export class AuthService {
             this.prisma.notification.create({
                 data: {
                     userId: referredUserId,
-                    message: '🎁 Welcome bonus! You earned +50 KudiCoins for joining Mavuly via a referral link.',
+                    message: `🎁 Welcome bonus! You earned +${this.INVITEE_BONUS_COINS} KudiCoins for joining Mavuly via a referral link.`,
                 },
             }),
         ]);
     }
 
     async register(dto: RegisterDto) {
-        const existingUser = await this.prisma.user.findUnique({
-            where: { email: dto.email },
+        const cleanEmail = dto.email.trim().toLowerCase();
+        const existingUser = await this.prisma.user.findFirst({
+            where: { email: { equals: cleanEmail, mode: 'insensitive' } },
         });
         if (existingUser) {
             throw new ConflictException('Email already in use');
         }
+
+        const normalizedPhone = this.normalizePhone(dto.phone);
+        if (!normalizedPhone) {
+            throw new BadRequestException('A valid phone number is required to register.');
+        }
+        await this.assertPhoneNotTaken(normalizedPhone);
 
         const hashedPassword = await argon2.hash(dto.password);
         const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
@@ -109,11 +158,11 @@ export class AuthService {
 
         const user = await this.prisma.user.create({
             data: {
-                email: dto.email,
+                email: cleanEmail,
                 passwordHash: hashedPassword,
                 accountType: dto.accountType,
                 name: dto.name,
-                phone: dto.phone,
+                phone: normalizedPhone,
                 coinBalance: 0,
                 emailVerifyToken: verificationCode,
                 isEmailVerified: false,
@@ -128,8 +177,8 @@ export class AuthService {
     }
 
     async login(dto: LoginDto) {
-        const user = await this.prisma.user.findUnique({
-            where: { email: dto.email },
+        const user = await this.prisma.user.findFirst({
+            where: { email: { equals: dto.email.trim().toLowerCase(), mode: 'insensitive' } },
         });
         if (!user) {
             throw new UnauthorizedException('Invalid credentials');
@@ -152,11 +201,20 @@ export class AuthService {
                 throw new UnauthorizedException('Google account email is not verified');
             }
 
-            let user = await this.prisma.user.findUnique({ where: { email } });
+            const cleanEmail = String(email).trim().toLowerCase();
+            let user = await this.prisma.user.findFirst({
+                where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+            });
 
             if (!user) {
+                const rawPhone = (dto as any).phone as string | undefined;
+                const normalizedPhone = this.normalizePhone(rawPhone);
+                if (normalizedPhone) {
+                    await this.assertPhoneNotTaken(normalizedPhone);
+                }
+
                 const randomPassword = await argon2.hash(crypto.randomBytes(32).toString('hex'));
-                const newReferralCode = await this.generateUniqueReferralCode(name || email);
+                const newReferralCode = await this.generateUniqueReferralCode(name || cleanEmail);
 
                 let referredById: string | null = null;
                 if (dto.referredByCode) {
@@ -167,8 +225,9 @@ export class AuthService {
 
                 user = await this.prisma.user.create({
                     data: {
-                        email,
-                        name: name || email.split('@')[0],
+                        email: cleanEmail,
+                        name: name || cleanEmail.split('@')[0],
+                        phone: normalizedPhone,
                         passwordHash: randomPassword,
                         accountType: dto.accountType || 'TESTER',
                         coinBalance: 0,
@@ -178,11 +237,19 @@ export class AuthService {
                     }
                 });
 
-                await this.creditReferralRewardsIfEligible(user.id, user.name || user.email, referredById);
+                await this.creditReferralRewardsIfEligible(
+                    user.id,
+                    user.name || user.email,
+                    referredById,
+                    Boolean(normalizedPhone),
+                );
             }
 
             return this.generateTokens(user);
         } catch (e) {
+            if (e instanceof BadRequestException || e instanceof ConflictException || e instanceof UnauthorizedException) {
+                throw e;
+            }
             throw new UnauthorizedException('Invalid Google token');
         }
     }
@@ -312,7 +379,9 @@ export class AuthService {
     }
 
     async verifyEmail(dto: VerifyEmailDto) {
-        const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+        const user = await this.prisma.user.findFirst({
+            where: { email: { equals: dto.email.trim().toLowerCase(), mode: 'insensitive' } },
+        });
         if (!user) throw new BadRequestException('Invalid request');
         if (user.isEmailVerified) return { message: 'Email already verified' };
 
@@ -325,13 +394,20 @@ export class AuthService {
             data: { isEmailVerified: true, emailVerifyToken: null }
         });
 
-        await this.creditReferralRewardsIfEligible(user.id, user.name || user.email, user.referredById);
+        await this.creditReferralRewardsIfEligible(
+            user.id,
+            user.name || user.email,
+            user.referredById,
+            Boolean(user.phone),
+        );
 
         return { message: 'Email verified successfully!' };
     }
 
     async resendVerificationEmail(email: string) {
-        const user = await this.prisma.user.findUnique({ where: { email } });
+        const user = await this.prisma.user.findFirst({
+            where: { email: { equals: email.trim().toLowerCase(), mode: 'insensitive' } },
+        });
         if (!user) return { message: 'If the email exists, a code was sent.' };
         if (user.isEmailVerified) return { message: 'Email already verified' };
 
